@@ -16,8 +16,9 @@
 			<p role="status" class="min-w-60 flex-1 font-medium">
 				A newer version of Drawbridge is available. Reload this page to use it.
 			</p>
-			<button type="button" class="btn btn-primary" onclick={() => location.reload()}>Reload</button
-			>
+			<button type="button" class="btn btn-primary" onclick={() => location.reload()}>
+				Reload
+			</button>
 		</div>
 	</div>
 {/if}

@@ -57,9 +57,9 @@
 		<p class="text-sm" aria-live="polite" data-testid="diagnostics-summary">
 			{summarize(checks)}
 			{#if checkedAt}
-				<span class="text-neutral-500 dark:text-neutral-400"
-					>Checked {formatClock(checkedAt, true)}.</span
-				>
+				<span class="text-neutral-500 dark:text-neutral-400">
+					Checked {formatClock(checkedAt, true)}.
+				</span>
 			{/if}
 		</p>
 		<ul class="flex flex-col divide-y divide-neutral-200 dark:divide-neutral-800">
@@ -70,9 +70,9 @@
 							<span class="size-2.5 rounded-full {dots[c.status]}" aria-hidden="true"></span>
 							{c.name}
 						</span>
-						<span class="text-xs text-neutral-500 dark:text-neutral-400"
-							>{statusLabels[c.status]}</span
-						>
+						<span class="text-xs text-neutral-500 dark:text-neutral-400">
+							{statusLabels[c.status]}
+						</span>
 					</div>
 					<p class="text-sm text-neutral-700 dark:text-neutral-300">{c.detail}</p>
 					{#if c.hint && needsAttention(c)}

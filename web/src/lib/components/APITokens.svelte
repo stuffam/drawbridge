@@ -82,8 +82,10 @@
 			<div class="flex flex-wrap items-center gap-2">
 				<code
 					class="mono rounded bg-white/60 px-2 py-1 text-sm break-all dark:bg-black/30"
-					data-testid="new-token-secret">{made.secret}</code
+					data-testid="new-token-secret"
 				>
+					{made.secret}
+				</code>
 				<CopyButton text={made.secret} />
 			</div>
 			<details>
@@ -106,8 +108,10 @@
 							class="font-medium underline"
 							href={docsUrl(build.info, 'guides/homepage/')}
 							target="_blank"
-							rel="noopener external">how, and what its errors mean</a
-						>.
+							rel="noopener external"
+						>
+							how, and what its errors mean
+						</a>.
 					</p>
 				</div>
 			</details>
@@ -127,9 +131,9 @@
 					<div>
 						<p class="font-medium">
 							{t.name}
-							<span class="mono ml-1 text-xs font-normal text-neutral-500 dark:text-neutral-400"
-								>{t.prefix}…</span
-							>
+							<span class="mono ml-1 text-xs font-normal text-neutral-500 dark:text-neutral-400">
+								{t.prefix}…
+							</span>
 						</p>
 						<p class="text-xs text-neutral-500 dark:text-neutral-400">
 							Read-only · made {formatTime(t.created_at)} ·
@@ -139,20 +143,22 @@
 					{#if confirming === t.id}
 						<div class="flex items-center gap-2">
 							<span class="text-xs">Anything using it stops working.</span>
-							<button class="btn btn-danger px-2.5 py-1" type="button" onclick={() => revoke(t)}
-								>Revoke</button
-							>
-							<button class="btn px-2.5 py-1" type="button" onclick={() => (confirming = '')}
-								>Cancel</button
-							>
+							<button class="btn btn-danger px-2.5 py-1" type="button" onclick={() => revoke(t)}>
+								Revoke
+							</button>
+							<button class="btn px-2.5 py-1" type="button" onclick={() => (confirming = '')}>
+								Cancel
+							</button>
 						</div>
 					{:else}
 						<button
 							class="btn px-2.5 py-1"
 							type="button"
 							aria-label={`Revoke ${t.name}`}
-							onclick={() => (confirming = t.id)}>Revoke…</button
+							onclick={() => (confirming = t.id)}
 						>
+							Revoke…
+						</button>
 					{/if}
 				</li>
 			{/each}

@@ -119,9 +119,9 @@
 		<input type="radio" name="dns" value="none" class="mt-0.5" bind:group={mode} />
 		<span>
 			<span class="font-medium">None</span>
-			<span class="hint block"
-				>Clients keep using their own DNS, which may leak outside the tunnel.</span
-			>
+			<span class="hint block">
+				Clients keep using their own DNS, which may leak outside the tunnel.
+			</span>
 		</span>
 	</label>
 </fieldset>

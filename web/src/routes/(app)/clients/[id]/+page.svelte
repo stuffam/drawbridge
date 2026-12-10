@@ -212,8 +212,10 @@
 
 <a
 	class="text-sm text-indigo-700 hover:underline dark:text-indigo-300"
-	href={resolve('/(app)/clients')}>← Clients</a
+	href={resolve('/(app)/clients')}
 >
+	← Clients
+</a>
 
 {#if missing}
 	<p class="card">This client doesn't exist; it may have been deleted.</p>
@@ -232,8 +234,9 @@
 					class="btn"
 					disabled={busy}
 					onclick={() => run(() => api.pauseClient(id), 'Paused. The client is out of the tunnel.')}
-					>Pause</button
 				>
+					Pause
+				</button>
 			{:else}
 				<button
 					type="button"
@@ -243,16 +246,20 @@
 						run(
 							() => api.resumeClient(id),
 							'Resumed. The client reconnects within about 15 seconds.'
-						)}>Resume</button
+						)}
 				>
+					Resume
+				</button>
 			{/if}
 			<button type="button" class="btn" onclick={() => (showRename = true)}>Rename</button>
 			<button type="button" class="btn" onclick={() => (showRotate = true)}>Rotate Keys</button>
 			<button
 				type="button"
 				class="btn text-red-700 dark:text-red-400"
-				onclick={() => (showDelete = true)}>Delete</button
+				onclick={() => (showDelete = true)}
 			>
+				Delete
+			</button>
 		</div>
 	</div>
 
@@ -280,8 +287,9 @@
 				<p class="alert-error" role="alert">
 					{configError}
 					{#if configError.includes('endpoint')}
-						<a class="font-medium underline" href={resolve('/(app)/settings')}>Set it in Settings</a
-						>.
+						<a class="font-medium underline" href={resolve('/(app)/settings')}>
+							Set it in Settings
+						</a>.
 					{/if}
 				</p>
 			{/if}
@@ -414,13 +422,13 @@
 						<span>
 							{eventLabel(e.kind)}
 							<span class="text-neutral-500 dark:text-neutral-400">· {eventActor(e)}</span>
-							{#if eventDetails(e)}<br /><span class="text-xs text-neutral-500"
-									>{eventDetails(e)}</span
-								>{/if}
+							{#if eventDetails(e)}<br /><span class="text-xs text-neutral-500">
+									{eventDetails(e)}
+								</span>{/if}
 						</span>
-						<time class="text-neutral-500 dark:text-neutral-400" datetime={e.time}
-							>{formatTime(e.time)}</time
-						>
+						<time class="text-neutral-500 dark:text-neutral-400" datetime={e.time}>
+							{formatTime(e.time)}
+						</time>
 					</li>
 				{/each}
 			</ul>

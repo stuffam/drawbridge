@@ -244,9 +244,9 @@
 	<div class="flex flex-wrap items-start justify-between gap-2">
 		<div>
 			<h2 id="bandwidth-heading" class="font-semibold">
-				<a class="hover:underline focus-visible:underline" href={resolve('/(app)/charts')}
-					>Bandwidth</a
-				>
+				<a class="hover:underline focus-visible:underline" href={resolve('/(app)/charts')}>
+					Bandwidth
+				</a>
 			</h2>
 			<p class="text-sm text-neutral-500 dark:text-neutral-400">Network traffic of all clients</p>
 		</div>
@@ -274,9 +274,9 @@
 			class="flex flex-col gap-3"
 		>
 			<h2 id="server-heading" class="font-semibold">
-				<a class="hover:underline focus-visible:underline" href={resolve('/(app)/settings')}
-					>Server</a
-				>
+				<a class="hover:underline focus-visible:underline" href={resolve('/(app)/settings')}>
+					Server
+				</a>
 			</h2>
 			<dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
 				<dt class="text-neutral-500 dark:text-neutral-400">Endpoint</dt>
@@ -308,9 +308,9 @@
 	>
 		<div class="flex flex-wrap items-center justify-between gap-2">
 			<h2 id="clients-heading" class="font-semibold">
-				<a class="hover:underline focus-visible:underline" href={resolve('/(app)/clients')}
-					>Clients</a
-				>
+				<a class="hover:underline focus-visible:underline" href={resolve('/(app)/clients')}>
+					Clients
+				</a>
 			</h2>
 			{#if clients.length > 0}
 				<SortSelect id="dashboard-sort" options={sortOptions} bind:value={sort} />
@@ -336,8 +336,10 @@
 					<li class="col-span-full grid grid-cols-subgrid items-baseline gap-y-1 py-2">
 						<a
 							class="font-medium wrap-break-word text-indigo-700 hover:underline dark:text-indigo-300"
-							href={resolve('/(app)/clients/[id]', { id: c.id })}>{c.name}</a
+							href={resolve('/(app)/clients/[id]', { id: c.id })}
 						>
+							{c.name}
+						</a>
 						<StateBadge state={clientState(c, now)} />
 						{#if c.peer?.session_started_at && c.peer.endpoint}
 							<div
@@ -350,13 +352,13 @@
 							class="col-span-full text-xs text-neutral-600 @min-[26rem]:col-3 @min-[26rem]:row-1 @min-[26rem]:text-right dark:text-neutral-400"
 						>
 							{#if c.peer?.session_started_at}
-								This session: <span class="whitespace-nowrap"
-									>↓ {formatBytes(c.peer.session_receive_bytes ?? 0)}</span
-								>
+								This session: <span class="whitespace-nowrap">
+									↓ {formatBytes(c.peer.session_receive_bytes ?? 0)}
+								</span>
 								·
-								<span class="whitespace-nowrap"
-									>↑ {formatBytes(c.peer.session_send_bytes ?? 0)}</span
-								>
+								<span class="whitespace-nowrap">
+									↑ {formatBytes(c.peer.session_send_bytes ?? 0)}
+								</span>
 							{:else}
 								Not connected
 							{/if}
@@ -382,9 +384,9 @@
 	<p class="text-center text-xs text-neutral-400">
 		<a href={repoUrl} target="_blank" rel="noopener external">Drawbridge</a>
 		{#if link}
-			<a class="whitespace-nowrap" href={link} target="_blank" rel="noopener external"
-				>{formatVersion(version)}</a
-			>
+			<a class="whitespace-nowrap" href={link} target="_blank" rel="noopener external">
+				{formatVersion(version)}
+			</a>
 		{:else}
 			<span class="whitespace-nowrap">{formatVersion(version)}</span>
 		{/if}

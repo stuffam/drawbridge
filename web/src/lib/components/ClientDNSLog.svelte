@@ -68,9 +68,9 @@
 	{:else if log.state === 'off'}
 		<p class="hint">
 			What this client looks up comes from AdGuard Home's query log.
-			<a class="font-medium underline" href={resolve('/(app)/settings')}
-				>Turn on AdGuard Home in Settings</a
-			>
+			<a class="font-medium underline" href={resolve('/(app)/settings')}>
+				Turn on AdGuard Home in Settings
+			</a>
 			to see it here.
 		</p>
 	{:else if log.state === 'error'}
@@ -96,31 +96,32 @@
 							{#if q.blocked}
 								<span class="text-xs font-medium text-red-700 dark:text-red-400">Blocked</span>
 								{#if q.rule}
-									<span class="font-mono text-xs break-all text-neutral-500 dark:text-neutral-400"
-										>{q.rule}</span
-									>
+									<span class="font-mono text-xs break-all text-neutral-500 dark:text-neutral-400">
+										{q.rule}
+									</span>
 								{/if}
 							{:else}
 								<span
 									class="text-xs {q.status === 'NOERROR'
 										? 'text-neutral-500 dark:text-neutral-400'
 										: 'font-medium text-amber-700 dark:text-amber-400'}"
-									>{answer(q)}{q.cached ? ' · cached' : ''}</span
 								>
+									{answer(q)}{q.cached ? ' · cached' : ''}
+								</span>
 							{/if}
 						</span>
-						<time class="text-neutral-500 dark:text-neutral-400" datetime={q.time}
-							>{formatTime(q.time)}</time
-						>
+						<time class="text-neutral-500 dark:text-neutral-400" datetime={q.time}>
+							{formatTime(q.time)}
+						</time>
 					</li>
 				{/each}
 			</ul>
 		{/if}
 		{#if link}
 			<p class="text-sm">
-				<a class="font-medium underline" href={link} target="_blank" rel="noopener external"
-					>Open this client's queries in AdGuard Home</a
-				>
+				<a class="font-medium underline" href={link} target="_blank" rel="noopener external">
+					Open this client's queries in AdGuard Home
+				</a>
 			</p>
 		{/if}
 	{/if}

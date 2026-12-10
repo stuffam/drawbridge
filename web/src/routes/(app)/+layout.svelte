@@ -76,8 +76,9 @@
 	<span
 		role="tooltip"
 		class="pointer-events-none absolute top-full left-1/2 z-10 mt-1.5 -translate-x-1/2 rounded bg-neutral-900 px-1.5 py-0.5 text-[11px] whitespace-nowrap text-white opacity-0 transition-opacity group-hover:opacity-100 dark:bg-neutral-700"
-		>{label}</span
 	>
+		{label}
+	</span>
 {/snippet}
 
 <header class="border-b border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
