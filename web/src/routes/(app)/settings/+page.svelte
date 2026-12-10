@@ -208,9 +208,9 @@
 				<input type="checkbox" class="mt-0.5" bind:checked={isolation} />
 				<span>
 					<span class="font-medium">Client isolation</span>
-					<span class="hint block"
-						>Clients can't reach each other through the tunnel. Applies at once.</span
-					>
+					<span class="hint block">
+						Clients can't reach each other through the tunnel. Applies at once.
+					</span>
 				</span>
 			</label>
 		</section>

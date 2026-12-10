@@ -139,8 +139,10 @@
 				<div class="min-w-40 flex-1">
 					<a
 						class="font-medium text-indigo-700 hover:underline dark:text-indigo-300"
-						href={resolve('/(app)/clients/[id]', { id: c.id })}>{c.name}</a
+						href={resolve('/(app)/clients/[id]', { id: c.id })}
 					>
+						{c.name}
+					</a>
 					{#if c.config_outdated}<OutdatedBadge />{/if}
 					<p class="text-xs text-neutral-500 dark:text-neutral-400">
 						{c.ipv4}{#if c.ipv6}, {c.ipv6}{/if}
@@ -165,8 +167,10 @@
 					type="button"
 					class="btn w-24 px-2.5 py-1"
 					disabled={toggling === c.id}
-					onclick={() => toggle(c)}>{c.enabled ? 'Pause' : 'Resume'}</button
+					onclick={() => toggle(c)}
 				>
+					{c.enabled ? 'Pause' : 'Resume'}
+				</button>
 			</li>
 		{:else}
 			<li class="px-4 py-3 text-sm text-neutral-500">

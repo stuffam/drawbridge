@@ -187,23 +187,26 @@
 							{#if e.client_id}
 								<a
 									class="font-medium text-indigo-700 hover:underline dark:text-indigo-300"
-									href={resolve('/(app)/clients/[id]', { id: e.client_id })}>{e.client_name}</a
+									href={resolve('/(app)/clients/[id]', { id: e.client_id })}
 								>
+									{e.client_name}
+								</a>
 							{:else}
 								<strong>{e.client_name}</strong>
 							{/if}
 						{/if}
 					</td>
 					<td class="px-4 py-2 whitespace-nowrap">{eventActor(e)}</td>
-					<td class="px-4 py-2 text-xs text-neutral-600 dark:text-neutral-400">{eventDetails(e)}</td
-					>
+					<td class="px-4 py-2 text-xs text-neutral-600 dark:text-neutral-400">
+						{eventDetails(e)}
+					</td>
 				</tr>
 			{:else}
-				<tr
-					><td class="px-4 py-3 text-neutral-500" colspan="4"
-						>{loading ? 'Loading…' : 'No events.'}</td
-					></tr
-				>
+				<tr>
+					<td class="px-4 py-3 text-neutral-500" colspan="4">
+						{loading ? 'Loading…' : 'No events.'}
+					</td>
+				</tr>
 			{/each}
 		</tbody>
 	</table>
@@ -214,6 +217,8 @@
 		type="button"
 		class="btn self-center"
 		disabled={loading}
-		onclick={() => fetchPage(events[events.length - 1]?.id)}>Load Older</button
+		onclick={() => fetchPage(events[events.length - 1]?.id)}
 	>
+		Load Older
+	</button>
 {/if}

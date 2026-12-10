@@ -98,9 +98,9 @@
 		</button>
 		<button class="btn" type="button" onclick={startOver}>Back</button>
 		<p class="hint">
-			Lost the app and the recovery codes? On the server, <code
-				>sudo drawbridge admin disable-2fa</code
-			> turns two-factor authentication off.
+			Lost the app and the recovery codes? On the server, <code>
+				sudo drawbridge admin disable-2fa
+			</code> turns two-factor authentication off.
 		</p>
 	{:else}
 		<div>

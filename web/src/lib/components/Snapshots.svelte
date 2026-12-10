@@ -43,9 +43,9 @@
 		{:else}
 			{#if !snaps.nightly}
 				<p class="text-sm">
-					The nightly snapshot is off on this host (<span class="mono whitespace-nowrap"
-						>--snapshot-interval 0</span
-					>). The one before an upgrade is still made.
+					The nightly snapshot is off on this host (<span class="mono whitespace-nowrap">
+						--snapshot-interval 0
+					</span>). The one before an upgrade is still made.
 				</p>
 			{/if}
 			{#if snaps.snapshots.length === 0}
@@ -78,8 +78,10 @@
 					class="font-medium underline"
 					href={docsUrl(build.info, 'guides/snapshots/')}
 					target="_blank"
-					rel="noopener external">how</a
-				>.
+					rel="noopener external"
+				>
+					how
+				</a>.
 			</p>
 		{/if}
 	{/if}

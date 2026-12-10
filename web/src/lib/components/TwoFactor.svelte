@@ -267,8 +267,10 @@
 						<p>Or type this key into the app:</p>
 						<code
 							class="mono rounded bg-neutral-100 px-2 py-1 break-words dark:bg-neutral-800"
-							data-testid="totp-secret">{groupSecret(enrollment.secret)}</code
+							data-testid="totp-secret"
 						>
+							{groupSecret(enrollment.secret)}
+						</code>
 						<div><CopyButton text={enrollment.secret} label="Copy Key" /></div>
 					</div>
 				</div>

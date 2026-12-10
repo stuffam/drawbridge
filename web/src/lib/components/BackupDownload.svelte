@@ -75,8 +75,10 @@
 				class="font-medium underline"
 				href={docsUrl(build.info, 'guides/backup-restore/')}
 				target="_blank"
-				rel="noopener external">how</a
-			>.
+				rel="noopener external"
+			>
+				how
+			</a>.
 		</p>
 		{#if last !== undefined}
 			<p class="mt-1 text-sm" data-testid="last-backup">
