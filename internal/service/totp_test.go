@@ -543,3 +543,28 @@ func TestLoginWithoutTOTPIgnoresACode(t *testing.T) {
 		t.Errorf("a login while an enrollment waits: %v", err)
 	}
 }
+
+// A password-only confirmation (such as creating an API token) must not forgive prior failed TOTP
+// attempts, or a session with the password could reset the lockout between 6-digit guesses.
+func TestConfirmPasswordDoesNotResetTOTPLimiter(t *testing.T) {
+	e := newTOTPEnv(t)
+	// Spend the five free attempts on wrong TOTP codes.
+	for i := range 5 {
+		if _, err := e.s.LoginWithCode(e.ctx, "admin", e.password, e.wrongCode(), "laptop"); !errors.Is(err, ErrBadCode) {
+			t.Fatalf("guess %d: %v", i+1, err)
+		}
+	}
+	// A successful password-only confirmation (even one that returns after confirmPassword, e.g.
+	// token creation) must not clear the TOTP failure count.
+	if _, _, err := e.s.CreateAPIToken(e.ctx, e.user(t), e.password, "dash"); err != nil {
+		t.Fatalf("CreateAPIToken: %v", err)
+	}
+	// The sixth wrong TOTP attempt must immediately trip the limiter so the seventh is blocked.
+	if err := e.s.DisableTOTP(e.ctx, e.user(t), e.login.Session, e.password, e.wrongCode()); !errors.Is(err, ErrBadCode) {
+		t.Fatalf("6th guess: %v", err)
+	}
+	var limited *RateLimitedError
+	if _, err := e.s.LoginWithCode(e.ctx, "admin", e.password, e.code(), "laptop"); !errors.As(err, &limited) || limited.Wait <= 0 {
+		t.Fatalf("after 6 wrong codes with confirmPassword in between: %v, want RateLimitedError", err)
+	}
+}

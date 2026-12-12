@@ -153,6 +153,14 @@ describe('api', () => {
 		});
 		expect(got.name).toBe('drawbridge-20261004-143000.backup');
 		expect(await got.blob.text()).toBe(file);
+
+		await api.downloadBackup('the password', 'a long enough passphrase', '123456');
+		expect(fetchFn).toHaveBeenLastCalledWith('/api/system/backup', {
+			method: 'POST',
+			headers: { 'X-Drawbridge': '1', 'Content-Type': 'application/json' },
+			body: '{"password":"the password","passphrase":"a long enough passphrase","code":"123456"}',
+			credentials: 'same-origin'
+		});
 	});
 
 	it('reports why a backup was refused, and sends a lapsed session to the login', async () => {

@@ -45,8 +45,8 @@ func (f *fakeFirewall) Remove(context.Context) error {
 	return nil
 }
 
-func (f *fakeFirewall) Revision(context.Context) (string, bool, error) {
-	return f.revision, f.exists, nil
+func (f *fakeFirewall) Matches(_ context.Context, rs firewall.Ruleset) (bool, error) {
+	return f.exists && f.revision == rs.Revision, nil
 }
 
 type env struct {
@@ -275,6 +275,36 @@ func TestFirewallRevisionMismatchIsReapplied(t *testing.T) {
 	e.sync(t)
 	if e.fw.applied != 3 {
 		t.Fatalf("applied %d times after turning isolation off", e.fw.applied)
+	}
+}
+
+// Flushing a chain leaves the table comment intact; Sync must inspect the ruleset structure
+// through firewall.Applier.Matches and reapply the missing rule.
+func TestFirewallFlushedChainWithMatchingCommentIsReapplied(t *testing.T) {
+	e := newEnv(t)
+	var applied int
+	var currentRev string
+	applier := &firewall.Applier{
+		Run: func(_ context.Context, stdin string, args ...string) ([]byte, error) {
+			if slices.Equal(args, []string{"-f", "-"}) {
+				applied++
+				for line := range strings.SplitSeq(stdin, "\n") {
+					if rest, ok := strings.CutPrefix(strings.TrimSpace(line), `comment "drawbridge rev `); ok {
+						currentRev = strings.TrimSuffix(rest, `"`)
+					}
+				}
+				return nil, nil
+			}
+			// Simulate `nft flush chain inet drawbridge forward`: the table comment still matches,
+			// but the isolation rule is gone.
+			return []byte(`{"nftables":[{"table":{"family":"inet","name":"drawbridge","comment":"drawbridge rev ` + currentRev + `"}},{"chain":{"family":"inet","table":"drawbridge","name":"forward","type":"filter","hook":"forward","policy":"accept"}},{"chain":{"family":"inet","table":"drawbridge","name":"mss_clamp","type":"filter","hook":"forward","policy":"accept"}},{"chain":{"family":"inet","table":"drawbridge","name":"postrouting","type":"nat","hook":"postrouting","policy":"accept"}}]}`), nil
+		},
+	}
+	e.rec.Firewall = applier
+	e.up(t)
+	e.sync(t)
+	if applied != 2 {
+		t.Fatalf("applied %d times, want 2 (initial Up + Sync after flushed rules)", applied)
 	}
 }
 

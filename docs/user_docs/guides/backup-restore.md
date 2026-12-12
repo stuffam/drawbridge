@@ -31,13 +31,14 @@ from a script.
 - Make one after you add clients. A client added later isn't in an older backup.
 
 **In the browser,** the System page (the pulse icon in the header) has a Backup card that makes
-the same file. It asks for your password again, because the file holds every secret the server
-has, and a logged-in browser alone shouldn't be able to carry them off. It asks for the passphrase
-twice, because a passphrase mistyped once makes a backup nobody can open. Your browser saves
+the same file. It asks for your password again — and a code if [two-factor
+authentication](two-factor.md) is on — because the file holds every secret the server has, and a
+logged-in browser alone shouldn't be able to carry them off. It asks for the passphrase twice,
+because a passphrase mistyped once makes a backup nobody can open. Your browser saves
 `drawbridge-YYYYMMDD-HHMMSS.backup`, and the card says when the last one was made, by either way.
-A wrong password counts against the same limit as a login, and is in the event log. The file is
-made in full before the download starts, so a failure is an error on the page, and never a file
-that stops partway.
+A wrong password or code counts against the same limit as a login, and is in the event log. The
+file is made in full before the download starts, so a failure is an error on the page, and never a
+file that stops partway.
 
 Restoring is only on the command line, on purpose: it replaces the database, your password
 included, so a web page that could do it would let a hijacked session take everything.

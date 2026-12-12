@@ -14,9 +14,12 @@
 	import { docsUrl } from '#lib/version.js';
 	import Result from './Result.svelte';
 
-	let { username }: { username: string } = $props();
+	let { username, totpEnabled = false }: { username: string; totpEnabled?: boolean } = $props();
 
+	let checkedTotp = $state<boolean>();
+	const needCode = $derived(checkedTotp ?? totpEnabled);
 	let password = $state('');
+	let code = $state('');
 	let passphrase = $state('');
 	let again = $state('');
 	let error = $state('');
@@ -36,7 +39,14 @@
 			last = undefined;
 		}
 	}
-	onMount(loadLast);
+	onMount(async () => {
+		void loadLast();
+		try {
+			checkedTotp = (await api.me()).user.totp_enabled;
+		} catch {
+			// Fall back to the layout's totpEnabled prop.
+		}
+	});
 
 	async function make(e: SubmitEvent) {
 		e.preventDefault();
@@ -49,14 +59,15 @@
 		}
 		busy = true;
 		try {
-			const file = await api.downloadBackup(password, passphrase);
+			const file = await api.downloadBackup(password, passphrase, needCode ? code : undefined);
 			saveBlob(file.name, file.blob);
 			saved = { name: file.name, size: file.blob.size };
 			// Nothing secret stays in the page once the file is out.
-			password = passphrase = again = '';
+			password = code = passphrase = again = '';
 			await loadLast();
 		} catch (err) {
 			error = errorMessage(err);
+			if (needCode) code = '';
 		} finally {
 			busy = false;
 		}
@@ -106,6 +117,21 @@
 			/>
 			<p class="hint">Again, because the file holds every secret this server has.</p>
 		</div>
+		{#if needCode}
+			<div>
+				<label class="label" for="backup-code">Code</label>
+				<input
+					class="input mono"
+					id="backup-code"
+					autocomplete="one-time-code"
+					autocapitalize="characters"
+					spellcheck="false"
+					required
+					bind:value={code}
+				/>
+				<p class="hint">From your app, or an unused recovery code.</p>
+			</div>
+		{/if}
 		<div>
 			<label class="label" for="backup-passphrase">Passphrase for the file</label>
 			<input

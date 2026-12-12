@@ -16,6 +16,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -47,6 +48,17 @@ type Rules struct {
 type Ruleset struct {
 	Text     string
 	Revision string
+	expect   *tableSpec
+}
+
+type tableSpec struct {
+	iface           string
+	ipv4            netip.Prefix
+	ipv6            netip.Prefix
+	clientIsolation bool
+	adminPort       uint16
+	adminAllowed4   []addrRange
+	adminAllowed6   []addrRange
 }
 
 // Render renders the table.
@@ -54,13 +66,16 @@ func Render(r Rules) Ruleset {
 	var body strings.Builder
 	iface := r.Interface
 
+	var v4raw, v6raw []netip.Prefix
 	if r.AdminPort != 0 {
 		var v4, v6 []string
 		for _, p := range r.AdminAllowed {
 			if p.Addr().Is4() {
 				v4 = append(v4, p.String())
+				v4raw = append(v4raw, p)
 			} else {
 				v6 = append(v6, p.String())
+				v6raw = append(v6raw, p)
 			}
 		}
 		writeSet(&body, "admin_allowed4", "ipv4_addr", v4)
@@ -108,7 +123,18 @@ func Render(r Rules) Ruleset {
 	fmt.Fprintf(&out, "\tcomment %q\n", commentPrefix+rev)
 	out.WriteString(body.String())
 	out.WriteString("}\n")
-	return Ruleset{Text: out.String(), Revision: rev}
+	spec := &tableSpec{
+		iface:           iface,
+		ipv4:            r.IPv4.Masked(),
+		clientIsolation: r.ClientIsolation,
+		adminPort:       r.AdminPort,
+		adminAllowed4:   mergeRanges(prefixesToRanges(v4raw)),
+		adminAllowed6:   mergeRanges(prefixesToRanges(v6raw)),
+	}
+	if r.IPv6.IsValid() {
+		spec.ipv6 = r.IPv6.Masked()
+	}
+	return Ruleset{Text: out.String(), Revision: rev, expect: spec}
 }
 
 // writeSet writes an interval set of prefixes. An empty set is valid, and matches
@@ -185,32 +211,462 @@ func (a *Applier) Remove(ctx context.Context) error {
 	return nil
 }
 
-// Revision returns the revision of the table in the kernel, and false if the table
-// doesn't exist.
-func (a *Applier) Revision(ctx context.Context) (string, bool, error) {
+// Matches reports whether the kernel's `table inet drawbridge` matches rs structurally:
+// table comment, sets and their elements, chains (type, hook, policy), and every rule. A
+// missing table, flushed chain, emptied set, or deleted/altered rule returns false, nil so
+// the reconciler reapplies the table.
+func (a *Applier) Matches(ctx context.Context, rs Ruleset) (bool, error) {
 	out, err := a.Run(ctx, "", "-j", "list", "table", "inet", "drawbridge")
 	if err != nil {
 		if bytes.Contains(out, []byte("No such file or directory")) {
-			return "", false, nil
+			return false, nil
 		}
-		return "", false, fmt.Errorf("listing the nftables table: %w: %s", err, bytes.TrimSpace(out))
+		return false, fmt.Errorf("listing the nftables table: %w: %s", err, bytes.TrimSpace(out))
 	}
 	var listing struct {
 		Nftables []struct {
-			Table *struct {
-				Comment string `json:"comment"`
-			} `json:"table"`
+			Table *nftTable `json:"table"`
+			Set   *nftSet   `json:"set"`
+			Chain *nftChain `json:"chain"`
+			Rule  *nftRule  `json:"rule"`
 		} `json:"nftables"`
 	}
 	if err := json.Unmarshal(out, &listing); err != nil {
-		return "", false, fmt.Errorf("parsing nft's JSON output: %w", err)
+		return false, fmt.Errorf("parsing nft's JSON output: %w", err)
 	}
+	var (
+		tables []*nftTable
+		sets   = map[string]*nftSet{}
+		chains = map[string]*nftChain{}
+		rules  = map[string][]*nftRule{}
+	)
 	for _, item := range listing.Nftables {
-		if item.Table != nil {
-			return strings.TrimPrefix(item.Table.Comment, commentPrefix), true, nil
+		switch {
+		case item.Table != nil:
+			if item.Table.Family == "inet" && item.Table.Name == "drawbridge" {
+				tables = append(tables, item.Table)
+			}
+		case item.Set != nil:
+			if item.Set.Family != "inet" || item.Set.Table != "drawbridge" {
+				return false, nil
+			}
+			if _, dup := sets[item.Set.Name]; dup {
+				return false, nil
+			}
+			sets[item.Set.Name] = item.Set
+		case item.Chain != nil:
+			if item.Chain.Family != "inet" || item.Chain.Table != "drawbridge" {
+				return false, nil
+			}
+			if _, dup := chains[item.Chain.Name]; dup {
+				return false, nil
+			}
+			chains[item.Chain.Name] = item.Chain
+		case item.Rule != nil:
+			if item.Rule.Family != "inet" || item.Rule.Table != "drawbridge" {
+				return false, nil
+			}
+			rules[item.Rule.Chain] = append(rules[item.Rule.Chain], item.Rule)
 		}
 	}
-	return "", false, nil
+	if len(tables) != 1 || tables[0].Comment != commentPrefix+rs.Revision {
+		return false, nil
+	}
+	if rs.expect == nil {
+		return true, nil
+	}
+	return rs.expect.matches(sets, chains, rules), nil
+}
+
+type nftTable struct {
+	Family  string `json:"family"`
+	Name    string `json:"name"`
+	Comment string `json:"comment"`
+}
+
+type nftSet struct {
+	Family string            `json:"family"`
+	Table  string            `json:"table"`
+	Name   string            `json:"name"`
+	Type   string            `json:"type"`
+	Elem   []json.RawMessage `json:"elem"`
+}
+
+type nftChain struct {
+	Family string `json:"family"`
+	Table  string `json:"table"`
+	Name   string `json:"name"`
+	Type   string `json:"type"`
+	Hook   string `json:"hook"`
+	Policy string `json:"policy"`
+}
+
+type nftRule struct {
+	Family string            `json:"family"`
+	Table  string            `json:"table"`
+	Chain  string            `json:"chain"`
+	Expr   []json.RawMessage `json:"expr"`
+}
+
+func (s *tableSpec) matches(sets map[string]*nftSet, chains map[string]*nftChain, rules map[string][]*nftRule) bool {
+	if !s.matchesSets(sets) {
+		return false
+	}
+	if !s.matchesChains(chains) {
+		return false
+	}
+	for name := range rules {
+		if _, ok := chains[name]; !ok {
+			return false
+		}
+	}
+	return s.matchesInput(rules["input"]) &&
+		s.matchesForward(rules["forward"]) &&
+		s.matchesMSSClamp(rules["mss_clamp"]) &&
+		s.matchesPostrouting(rules["postrouting"])
+}
+
+func (s *tableSpec) matchesSets(sets map[string]*nftSet) bool {
+	if s.adminPort == 0 {
+		return len(sets) == 0
+	}
+	if len(sets) != 2 {
+		return false
+	}
+	return setMatches(sets["admin_allowed4"], "ipv4_addr", s.adminAllowed4) &&
+		setMatches(sets["admin_allowed6"], "ipv6_addr", s.adminAllowed6)
+}
+
+func setMatches(set *nftSet, wantType string, want []addrRange) bool {
+	if set == nil || set.Type != wantType {
+		return false
+	}
+	var got []addrRange
+	for _, raw := range set.Elem {
+		r, ok := parseRangeElem(raw)
+		if !ok {
+			return false
+		}
+		got = append(got, r)
+	}
+	return slices.Equal(mergeRanges(got), want)
+}
+
+func (s *tableSpec) matchesChains(chains map[string]*nftChain) bool {
+	want := []struct {
+		name, typ, hook, policy string
+	}{
+		{"forward", "filter", "forward", "accept"},
+		{"mss_clamp", "filter", "forward", "accept"},
+		{"postrouting", "nat", "postrouting", "accept"},
+	}
+	if s.adminPort != 0 {
+		want = append(want, struct{ name, typ, hook, policy string }{"input", "filter", "input", "accept"})
+	}
+	if len(chains) != len(want) {
+		return false
+	}
+	for _, w := range want {
+		c := chains[w.name]
+		if c == nil || c.Type != w.typ || c.Hook != w.hook || c.Policy != w.policy {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *tableSpec) matchesInput(rs []*nftRule) bool {
+	if s.adminPort == 0 {
+		return len(rs) == 0
+	}
+	if len(rs) != 3 {
+		return false
+	}
+	var hasLo, hasV4, hasV6 bool
+	for _, r := range rs {
+		ex := parseExprs(r.Expr)
+		switch {
+		case hasExpr(ex, "accept") && hasMetaKey(ex, "iif", "=="):
+			hasLo = true
+		case hasExpr(ex, "drop") && hasPayloadPort(ex, "tcp", "dport", "==", s.adminPort) &&
+			hasPayloadString(ex, "ip", "saddr", "!=", "@admin_allowed4"):
+			hasV4 = true
+		case hasExpr(ex, "drop") && hasPayloadPort(ex, "tcp", "dport", "==", s.adminPort) &&
+			hasPayloadString(ex, "ip6", "saddr", "!=", "@admin_allowed6"):
+			hasV6 = true
+		default:
+			return false
+		}
+	}
+	return hasLo && hasV4 && hasV6
+}
+
+func (s *tableSpec) matchesForward(rs []*nftRule) bool {
+	if !s.clientIsolation {
+		return len(rs) == 0
+	}
+	if len(rs) != 1 {
+		return false
+	}
+	ex := parseExprs(rs[0].Expr)
+	return hasExpr(ex, "drop") &&
+		hasMetaString(ex, "iifname", "==", s.iface) &&
+		hasMetaString(ex, "oifname", "==", s.iface)
+}
+
+func (s *tableSpec) matchesMSSClamp(rs []*nftRule) bool {
+	if len(rs) != 2 {
+		return false
+	}
+	var hasIn, hasOut bool
+	for _, r := range rs {
+		ex := parseExprs(r.Expr)
+		if !hasExpr(ex, "mangle") {
+			return false
+		}
+		if hasMetaString(ex, "oifname", "==", s.iface) {
+			hasOut = true
+		} else if hasMetaString(ex, "iifname", "==", s.iface) {
+			hasIn = true
+		} else {
+			return false
+		}
+	}
+	return hasIn && hasOut
+}
+
+func (s *tableSpec) matchesPostrouting(rs []*nftRule) bool {
+	want := 1
+	if s.ipv6.IsValid() {
+		want = 2
+	}
+	if len(rs) != want {
+		return false
+	}
+	var hasV4, hasV6 bool
+	for _, r := range rs {
+		ex := parseExprs(r.Expr)
+		if !hasExpr(ex, "masquerade") || !hasMetaString(ex, "oifname", "!=", s.iface) {
+			return false
+		}
+		switch {
+		case hasPayloadPrefix(ex, "ip", "saddr", "==", s.ipv4):
+			hasV4 = true
+		case s.ipv6.IsValid() && hasPayloadPrefix(ex, "ip6", "saddr", "==", s.ipv6):
+			hasV6 = true
+		default:
+			return false
+		}
+	}
+	return hasV4 && (!s.ipv6.IsValid() || hasV6)
+}
+
+func parseExprs(raw []json.RawMessage) []map[string]json.RawMessage {
+	out := make([]map[string]json.RawMessage, 0, len(raw))
+	for _, r := range raw {
+		var m map[string]json.RawMessage
+		if json.Unmarshal(r, &m) == nil && m != nil {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func hasExpr(ex []map[string]json.RawMessage, key string) bool {
+	for _, m := range ex {
+		if _, ok := m[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+type nftMatch struct {
+	Op    string          `json:"op"`
+	Left  json.RawMessage `json:"left"`
+	Right json.RawMessage `json:"right"`
+}
+
+func findMatches(ex []map[string]json.RawMessage, op string) []nftMatch {
+	var out []nftMatch
+	for _, m := range ex {
+		raw, ok := m["match"]
+		if !ok {
+			continue
+		}
+		var mm nftMatch
+		if json.Unmarshal(raw, &mm) == nil && mm.Op == op {
+			out = append(out, mm)
+		}
+	}
+	return out
+}
+
+func isMetaKey(left json.RawMessage, key string) bool {
+	var l struct {
+		Meta struct {
+			Key string `json:"key"`
+		} `json:"meta"`
+	}
+	return json.Unmarshal(left, &l) == nil && l.Meta.Key == key
+}
+
+func isPayloadField(left json.RawMessage, proto, field string) bool {
+	var l struct {
+		Payload struct {
+			Protocol string `json:"protocol"`
+			Field    string `json:"field"`
+		} `json:"payload"`
+	}
+	return json.Unmarshal(left, &l) == nil && l.Payload.Protocol == proto && l.Payload.Field == field
+}
+
+func hasMetaKey(ex []map[string]json.RawMessage, key, op string) bool {
+	for _, mm := range findMatches(ex, op) {
+		if isMetaKey(mm.Left, key) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasMetaString(ex []map[string]json.RawMessage, key, op, want string) bool {
+	for _, mm := range findMatches(ex, op) {
+		var right string
+		if isMetaKey(mm.Left, key) && json.Unmarshal(mm.Right, &right) == nil && right == want {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPayloadPort(ex []map[string]json.RawMessage, proto, field, op string, port uint16) bool {
+	for _, mm := range findMatches(ex, op) {
+		var right int
+		if isPayloadField(mm.Left, proto, field) && json.Unmarshal(mm.Right, &right) == nil && right == int(port) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPayloadString(ex []map[string]json.RawMessage, proto, field, op, want string) bool {
+	for _, mm := range findMatches(ex, op) {
+		var right string
+		if isPayloadField(mm.Left, proto, field) && json.Unmarshal(mm.Right, &right) == nil && right == want {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPayloadPrefix(ex []map[string]json.RawMessage, proto, field, op string, want netip.Prefix) bool {
+	for _, mm := range findMatches(ex, op) {
+		if isPayloadField(mm.Left, proto, field) {
+			if got, ok := parsePrefixElem(mm.Right); ok && got == want.Masked() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type addrRange struct {
+	lo, hi netip.Addr
+}
+
+func prefixesToRanges(ps []netip.Prefix) []addrRange {
+	out := make([]addrRange, 0, len(ps))
+	for _, p := range ps {
+		out = append(out, prefixRange(p))
+	}
+	return out
+}
+
+func prefixRange(p netip.Prefix) addrRange {
+	p = p.Masked()
+	lo := p.Addr()
+	bits := p.Bits()
+	if lo.Is4() {
+		b := lo.As4()
+		for i := bits; i < 32; i++ {
+			b[i/8] |= 1 << (7 - i%8)
+		}
+		return addrRange{lo: lo, hi: netip.AddrFrom4(b)}
+	}
+	b := lo.As16()
+	for i := bits; i < 128; i++ {
+		b[i/8] |= 1 << (7 - i%8)
+	}
+	return addrRange{lo: lo, hi: netip.AddrFrom16(b)}
+}
+
+func mergeRanges(rs []addrRange) []addrRange {
+	if len(rs) == 0 {
+		return nil
+	}
+	slices.SortFunc(rs, func(a, b addrRange) int {
+		if c := a.lo.Compare(b.lo); c != 0 {
+			return c
+		}
+		return a.hi.Compare(b.hi)
+	})
+	out := []addrRange{rs[0]}
+	for _, r := range rs[1:] {
+		last := &out[len(out)-1]
+		next := last.hi.Next()
+		if r.lo.Compare(last.hi) <= 0 || (next.IsValid() && r.lo.Compare(next) <= 0) {
+			if r.hi.Compare(last.hi) > 0 {
+				last.hi = r.hi
+			}
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func parsePrefixElem(raw json.RawMessage) (netip.Prefix, bool) {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		a, err := netip.ParseAddr(s)
+		if err != nil || a.Zone() != "" {
+			return netip.Prefix{}, false
+		}
+		return netip.PrefixFrom(a, a.BitLen()), true
+	}
+	var obj struct {
+		Prefix *struct {
+			Addr string `json:"addr"`
+			Len  int    `json:"len"`
+		} `json:"prefix"`
+	}
+	if json.Unmarshal(raw, &obj) == nil && obj.Prefix != nil {
+		a, err := netip.ParseAddr(obj.Prefix.Addr)
+		if err != nil || a.Zone() != "" || obj.Prefix.Len < 0 || obj.Prefix.Len > a.BitLen() {
+			return netip.Prefix{}, false
+		}
+		return netip.PrefixFrom(a, obj.Prefix.Len).Masked(), true
+	}
+	return netip.Prefix{}, false
+}
+
+func parseRangeElem(raw json.RawMessage) (addrRange, bool) {
+	if p, ok := parsePrefixElem(raw); ok {
+		return prefixRange(p), true
+	}
+	var obj struct {
+		Range []string `json:"range"`
+	}
+	if json.Unmarshal(raw, &obj) == nil && len(obj.Range) == 2 {
+		lo, err1 := netip.ParseAddr(obj.Range[0])
+		hi, err2 := netip.ParseAddr(obj.Range[1])
+		if err1 != nil || err2 != nil || lo.Zone() != "" || hi.Zone() != "" || lo.Is4() != hi.Is4() || lo.Compare(hi) > 0 {
+			return addrRange{}, false
+		}
+		return addrRange{lo: lo, hi: hi}, true
+	}
+	return addrRange{}, false
 }
 
 // Memory holds the ruleset in memory instead of the kernel. `drawbridge serve --backend
@@ -236,9 +692,9 @@ func (m *Memory) Remove(context.Context) error {
 	return nil
 }
 
-// Revision returns the recorded revision.
-func (m *Memory) Revision(context.Context) (string, bool, error) {
+// Matches reports whether the recorded ruleset matches rs.
+func (m *Memory) Matches(_ context.Context, rs Ruleset) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.rev, m.rev != "", nil
+	return m.rev != "" && m.rev == rs.Revision, nil
 }

@@ -95,10 +95,12 @@ type BackupRequest struct {
 	Passphrase string `json:"passphrase"`
 }
 
-// BackupDownloadRequest asks for a backup from the web UI. Password is the account's own, asked
-// for again because the file holds every secret the server has; Passphrase encrypts the file.
+// BackupDownloadRequest asks for a backup from the web UI. Password is the account's own (and
+// Code is required when 2FA is enabled), asked for again because the file holds every secret the
+// server has; Passphrase encrypts the file.
 type BackupDownloadRequest struct {
 	Password   string `json:"password"`
+	Code       string `json:"code,omitempty"`
 	Passphrase string `json:"passphrase"`
 }
 

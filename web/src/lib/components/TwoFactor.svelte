@@ -4,6 +4,7 @@
 	// recovery codes it returns, and the ones "New Recovery Codes" makes, are kept only here, in
 	// memory, until the admin says they have them.
 	import { onMount } from 'svelte';
+	import { invalidateAll } from '$app/navigation';
 	import QRCode from 'qrcode';
 	import { api, type TOTPEnrollment, type User } from '#lib/api.js';
 	import { saveText } from '#lib/download.js';
@@ -82,7 +83,7 @@
 		run(e, async () => {
 			codes = (await api.verifyTotp(code)).codes;
 			close();
-			await load();
+			await Promise.all([load(), invalidateAll()]);
 		});
 
 	const renew = (e: SubmitEvent) =>
@@ -98,7 +99,7 @@
 			close();
 			codes = [];
 			success = 'Two-factor authentication is off. Your other browsers are logged out.';
-			await load();
+			await Promise.all([load(), invalidateAll()]);
 		});
 </script>
 

@@ -105,6 +105,11 @@ func (s *Service) SetupToken(ctx context.Context) (string, error) {
 
 // CompleteSetup creates the admin account with the setup token, and logs it in.
 func (s *Service) CompleteSetup(ctx context.Context, token, username, password, userAgent string) (Login, error) {
+	if has, err := s.Store.HasUsers(ctx); err != nil {
+		return Login{}, err
+	} else if has {
+		return Login{}, store.ErrSetupDone
+	}
 	src := sourceKey(ctx)
 	if wait := s.Limiter.Wait(src); wait > 0 {
 		return Login{}, &RateLimitedError{Wait: wait}
@@ -112,11 +117,19 @@ func (s *Service) CompleteSetup(ctx context.Context, token, username, password, 
 	if err := errors.Join(auth.ValidateUsername(username), auth.ValidatePassword(password)); err != nil {
 		return Login{}, &model.InvalidError{Err: err}
 	}
+	norm := auth.NormalizeSetupToken(token)
+	if err := s.Store.CheckSetupToken(ctx, norm); err != nil {
+		if errors.Is(err, store.ErrBadSetupToken) {
+			s.Limiter.Fail(src)
+			s.record(ctx, Event{Kind: "auth.setup_failed", Actor: truncate(username, 64)})
+		}
+		return Login{}, err
+	}
 	hash, err := s.Hasher.Hash(ctx, password)
 	if err != nil {
 		return Login{}, err
 	}
-	u, err := s.Store.CompleteSetup(ctx, auth.NormalizeSetupToken(token), username, hash)
+	u, err := s.Store.CompleteSetup(ctx, norm, username, hash)
 	if errors.Is(err, store.ErrBadSetupToken) {
 		s.Limiter.Fail(src)
 		s.record(ctx, Event{Kind: "auth.setup_failed", Actor: truncate(username, 64)})
@@ -286,9 +299,12 @@ func (s *Service) ChangePassword(ctx context.Context, u store.User, current stor
 }
 
 // confirmPassword checks a logged-in account's password again, before something that outlives
-// the session or hands out every secret the server has (an API token, a backup): a hijacked
+// the session or hands out every secret the server has (an API token, a certificate): a hijacked
 // session mustn't be able to do either. A wrong password counts against the same limits as a
 // login, and is an event of the kind failed.
+//
+// When 2FA is enabled, verifying the password alone must not forgive limiter failures, or a
+// hijacked session that has the password could reset the 2FA lockout counter between TOTP guesses.
 func (s *Service) confirmPassword(ctx context.Context, u store.User, password, failed string) error {
 	keys := []string{sourceKey(ctx), auth.AccountKey(u.ID)}
 	if wait := s.Limiter.Wait(keys...); wait > 0 {
@@ -297,7 +313,9 @@ func (s *Service) confirmPassword(ctx context.Context, u store.User, password, f
 	if err := s.checkPassword(ctx, u, password, failed, keys); err != nil {
 		return err
 	}
-	s.Limiter.Succeed(keys...)
+	if !u.TOTPEnabled() {
+		s.Limiter.Succeed(keys...)
+	}
 	return nil
 }
 

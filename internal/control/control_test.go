@@ -29,9 +29,9 @@ import (
 
 type nopFirewall struct{}
 
-func (nopFirewall) Apply(context.Context, firewall.Ruleset) error  { return nil }
-func (nopFirewall) Remove(context.Context) error                   { return nil }
-func (nopFirewall) Revision(context.Context) (string, bool, error) { return "", true, nil }
+func (nopFirewall) Apply(context.Context, firewall.Ruleset) error           { return nil }
+func (nopFirewall) Remove(context.Context) error                            { return nil }
+func (nopFirewall) Matches(context.Context, firewall.Ruleset) (bool, error) { return true, nil }
 
 type testEnv struct {
 	// key is the at-rest key the daemon is sealed with and holds in a file, as a backup needs.

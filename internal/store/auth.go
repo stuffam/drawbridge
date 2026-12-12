@@ -101,31 +101,44 @@ func (s *Store) EnsureSetupToken(ctx context.Context, candidate string) (string,
 	return token, err
 }
 
+// CheckSetupToken reports whether setup is still open and token matches the pending setup token.
+func (s *Store) CheckSetupToken(ctx context.Context, token string) error {
+	return s.checkSetupToken(ctx, s.db, token)
+}
+
+func (s *Store) checkSetupToken(ctx context.Context, q queryer, token string) error {
+	if has, err := s.hasUsers(ctx, q); err != nil {
+		return err
+	} else if has {
+		return ErrSetupDone
+	}
+	var sealed []byte
+	err := q.QueryRowContext(ctx, `SELECT token_enc FROM setup_token WHERE id = 1`).Scan(&sealed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrBadSetupToken
+	}
+	if err != nil {
+		return err
+	}
+	want, err := s.sealer.Open(sealed, setupTokenPurpose)
+	if err != nil {
+		return err
+	}
+	if subtle.ConstantTimeCompare(want, []byte(token)) != 1 {
+		return ErrBadSetupToken
+	}
+	return nil
+}
+
 // CompleteSetup creates the admin account if token matches the setup token, and then
 // deletes the token.
 func (s *Store) CompleteSetup(ctx context.Context, token, username, passwordHash string) (User, error) {
 	var u User
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		if has, err := s.hasUsers(ctx, tx); err != nil {
-			return err
-		} else if has {
-			return ErrSetupDone
-		}
-		var sealed []byte
-		err := tx.QueryRowContext(ctx, `SELECT token_enc FROM setup_token WHERE id = 1`).Scan(&sealed)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrBadSetupToken
-		}
-		if err != nil {
+		if err := s.checkSetupToken(ctx, tx, token); err != nil {
 			return err
 		}
-		want, err := s.sealer.Open(sealed, setupTokenPurpose)
-		if err != nil {
-			return err
-		}
-		if subtle.ConstantTimeCompare(want, []byte(token)) != 1 {
-			return ErrBadSetupToken
-		}
+		var err error
 		u, err = s.insertUser(ctx, tx, username, passwordHash)
 		return err
 	})

@@ -676,6 +676,19 @@ func TestEndToEnd(t *testing.T) {
 			}
 			return nil
 		})
+		// Flushing a chain or set leaves the table comment intact; the daemon must still heal it.
+		run(t, "ip", "netns", "exec", tp.srv, "nft", "flush", "chain", "inet", "drawbridge", "forward")
+		run(t, "ip", "netns", "exec", tp.srv, "nft", "flush", "set", "inet", "drawbridge", "admin_allowed4")
+		eventually(t, 10*time.Second, "the daemon to restore flushed chain and set", func() error {
+			out := run(t, "ip", "netns", "exec", tp.srv, "nft", "list", "table", "inet", "drawbridge")
+			if !strings.Contains(out, `iifname "wg0" oifname "wg0" drop`) {
+				return fmt.Errorf("the forward isolation rule is still missing")
+			}
+			if !strings.Contains(out, "127.0.0.0/8") {
+				return fmt.Errorf("admin_allowed4 elements are still missing")
+			}
+			return nil
+		})
 		wantSource(t, cl, web4, srvAddr4)
 	})
 

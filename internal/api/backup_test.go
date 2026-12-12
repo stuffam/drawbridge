@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/base32"
 	"errors"
 	"io"
 	"net/http"
@@ -10,11 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stuffam/drawbridge/internal/auth"
 	"github.com/stuffam/drawbridge/internal/backup"
 	"github.com/stuffam/drawbridge/internal/keys"
 	"github.com/stuffam/drawbridge/internal/service"
@@ -164,6 +167,52 @@ func TestBackupDownloadWithoutAKey(t *testing.T) {
 		views.BackupDownloadRequest{Password: password, Passphrase: apiPassphrase})
 	if !strings.Contains(r.errorText(), "backups") {
 		t.Errorf("error %q doesn't say what's missing", r.errorText())
+	}
+}
+
+func TestBackupDownloadWithTOTP(t *testing.T) {
+	svc := newService(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	svc.Now = func() time.Time { return now }
+	key := withBackups(t, svc)
+	srv := newServer(t, svc)
+	b, password := loggedIn(t, svc, srv)
+
+	var en views.TOTPEnrollment
+	b.expect(http.StatusOK, "POST", "/api/auth/totp/enroll", views.TOTPEnrollRequest{Password: password}).decode(t, &en)
+	secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(en.Secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := auth.TOTPStep(now)
+	b.expect(http.StatusOK, "POST", "/api/auth/totp/verify", views.TOTPVerifyRequest{
+		Code: auth.TOTPCode(secret, step),
+	})
+
+	valid := []string{auth.TOTPCode(secret, step-1), auth.TOTPCode(secret, step), auth.TOTPCode(secret, step+1)}
+	wrongCode := "000000"
+	for n := 0; slices.Contains(valid, wrongCode); n++ {
+		wrongCode = strings.Repeat(strconv.Itoa(n%10), 6)
+	}
+
+	// Without a code or with a wrong code: 400 (never 401, which would log out the browser).
+	for _, code := range []string{"", wrongCode} {
+		r := b.expect(http.StatusBadRequest, "POST", "/api/system/backup",
+			views.BackupDownloadRequest{Password: password, Code: code, Passphrase: apiPassphrase})
+		if !strings.Contains(r.errorText(), "wrong") {
+			t.Errorf("code %q: error %q, want wrong code message", code, r.errorText())
+		}
+	}
+
+	// With the next step's valid code: 200 and a valid encrypted backup.
+	r := b.expect(http.StatusOK, "POST", "/api/system/backup", views.BackupDownloadRequest{
+		Password:   password,
+		Code:       auth.TOTPCode(secret, step+1),
+		Passphrase: apiPassphrase,
+	})
+	var db bytes.Buffer
+	if _, gotKey, err := backup.Read(bytes.NewReader(r.body), apiPassphrase, &db); err != nil || !bytes.Equal(gotKey, key) {
+		t.Fatalf("backup.Read: %v (key match %v)", err, bytes.Equal(gotKey, key))
 	}
 }
 
