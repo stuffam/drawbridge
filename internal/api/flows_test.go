@@ -38,8 +38,10 @@ func (f *memFirewall) Apply(_ context.Context, rs firewall.Ruleset) error {
 	f.rev = rs.Revision
 	return nil
 }
-func (f *memFirewall) Remove(context.Context) error                   { f.rev = ""; return nil }
-func (f *memFirewall) Revision(context.Context) (string, bool, error) { return f.rev, f.rev != "", nil }
+func (f *memFirewall) Remove(context.Context) error { f.rev = ""; return nil }
+func (f *memFirewall) Matches(_ context.Context, rs firewall.Ruleset) (bool, error) {
+	return f.rev != "" && f.rev == rs.Revision, nil
+}
 
 func newService(t *testing.T) *service.Service {
 	t.Helper()
@@ -223,6 +225,12 @@ func TestSetupFlow(t *testing.T) {
 	if status.Needed {
 		t.Fatal("setup is still needed")
 	}
+	b.expect(http.StatusConflict, "POST", "/api/setup", req)
+
+	// Once setup is done, POST /api/setup returns 409 without calling the password hasher.
+	hasher := svc.Hasher
+	svc.Hasher = nil
+	defer func() { svc.Hasher = hasher }()
 	b.expect(http.StatusConflict, "POST", "/api/setup", req)
 }
 

@@ -30,7 +30,7 @@ type State interface {
 type Firewall interface {
 	Apply(ctx context.Context, rs firewall.Ruleset) error
 	Remove(ctx context.Context) error
-	Revision(ctx context.Context) (string, bool, error)
+	Matches(ctx context.Context, rs firewall.Ruleset) (bool, error)
 }
 
 // Locker serializes reconciles across processes: the tunnel unit and the daemon.
@@ -133,7 +133,7 @@ func (dryWG) AddAddr(string, netip.Prefix) error     { return nil }
 func (dryWG) DelAddr(string, netip.Prefix) error     { return nil }
 func (dryWG) SetUp(string) error                     { return nil }
 
-// dryFirewall reads the real table's revision and applies nothing.
+// dryFirewall checks the real table and applies nothing.
 type dryFirewall struct{ Firewall }
 
 func (dryFirewall) Apply(context.Context, firewall.Ruleset) error { return nil }
@@ -178,7 +178,7 @@ func (r *Reconciler) runOn(ctx context.Context, create bool, t target) (Result, 
 	return res, errors.Join(fwErr, wgErr)
 }
 
-func (r *Reconciler) syncFirewall(ctx context.Context, t target, s model.Settings, res *Result) error {
+func (r *Reconciler) ruleset(s model.Settings) firewall.Ruleset {
 	rules := firewall.Rules{
 		Interface:       s.Interface,
 		IPv4:            s.IPv4,
@@ -193,12 +193,21 @@ func (r *Reconciler) syncFirewall(ctx context.Context, t target, s model.Setting
 		}
 		rules.AdminAllowed = lan.Allowlist(s.AdminSources(), lanPrefixes)
 	}
-	rs := firewall.Render(rules)
-	current, exists, err := t.fw.Revision(ctx)
+	return firewall.Render(rules)
+}
+
+// FirewallMatches reports whether the kernel's table matches the ruleset for s.
+func (r *Reconciler) FirewallMatches(ctx context.Context, s model.Settings) (bool, error) {
+	return r.Firewall.Matches(ctx, r.ruleset(s))
+}
+
+func (r *Reconciler) syncFirewall(ctx context.Context, t target, s model.Settings, res *Result) error {
+	rs := r.ruleset(s)
+	ok, err := t.fw.Matches(ctx, rs)
 	if err != nil {
 		return err
 	}
-	if exists && current == rs.Revision {
+	if ok {
 		return nil
 	}
 	if err := t.fw.Apply(ctx, rs); err != nil {

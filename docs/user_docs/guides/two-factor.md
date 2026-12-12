@@ -94,8 +94,9 @@ phone are separate problems. After a reset the new password still needs a code.
   Anyone with a root shell on the host can already read the database and the key.
 - The host's own secret key seals the TOTP secret in the database, as it does the private keys. A
   copy of the database alone can't make codes; **a [backup](backup-restore.md) holds both**, and
-  is encrypted for that reason. Restoring one onto a new host brings 2FA with it: your
-  authenticator app keeps working, and the recovery codes you haven't used still do.
+  is encrypted for that reason, so downloading one in the browser also asks for a code when 2FA is
+  on. Restoring one onto a new host brings 2FA with it: your authenticator app keeps working, and the
+  recovery codes you haven't used still do.
 
 ## What the Log Shows
 

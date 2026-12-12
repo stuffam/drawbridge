@@ -12,9 +12,18 @@ func TestSetupToken(t *testing.T) {
 	ctx := context.Background()
 	s, path := openTest(t)
 
+	if err := s.CheckSetupToken(ctx, "WRONG"); !errors.Is(err, ErrBadSetupToken) {
+		t.Fatalf("CheckSetupToken with no token row: err %v, want ErrBadSetupToken", err)
+	}
 	token, err := s.EnsureSetupToken(ctx, "FIRSTCANDIDATE")
 	if err != nil || token != "FIRSTCANDIDATE" {
 		t.Fatalf("EnsureSetupToken = %q, %v", token, err)
+	}
+	if err := s.CheckSetupToken(ctx, "WRONG"); !errors.Is(err, ErrBadSetupToken) {
+		t.Fatalf("CheckSetupToken wrong: err %v, want ErrBadSetupToken", err)
+	}
+	if err := s.CheckSetupToken(ctx, "FIRSTCANDIDATE"); err != nil {
+		t.Fatalf("CheckSetupToken right: %v", err)
 	}
 	// The token stays the same until it's used.
 	if token, _ = s.EnsureSetupToken(ctx, "SECOND"); token != "FIRSTCANDIDATE" {
@@ -41,6 +50,9 @@ func TestSetupToken(t *testing.T) {
 	}
 	if u.ID == "" || u.Username != "admin" || u.PasswordHash != "hash" || u.CreatedAt.IsZero() {
 		t.Fatalf("user %+v", u)
+	}
+	if err := s.CheckSetupToken(ctx, "FIRSTCANDIDATE"); !errors.Is(err, ErrSetupDone) {
+		t.Fatalf("CheckSetupToken after setup: err %v, want ErrSetupDone", err)
 	}
 	if _, err := s.CompleteSetup(ctx, "FIRSTCANDIDATE", "other", "hash"); !errors.Is(err, ErrSetupDone) {
 		t.Fatalf("setup again: err %v, want ErrSetupDone", err)

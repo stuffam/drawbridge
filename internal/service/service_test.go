@@ -29,8 +29,10 @@ func (f *memFirewall) Apply(_ context.Context, rs firewall.Ruleset) error {
 	f.rev = rs.Revision
 	return nil
 }
-func (f *memFirewall) Remove(context.Context) error                   { f.rev = ""; return nil }
-func (f *memFirewall) Revision(context.Context) (string, bool, error) { return f.rev, f.rev != "", nil }
+func (f *memFirewall) Remove(context.Context) error { f.rev = ""; return nil }
+func (f *memFirewall) Matches(_ context.Context, rs firewall.Ruleset) (bool, error) {
+	return f.rev != "" && f.rev == rs.Revision, nil
+}
 
 type clock struct{ t time.Time }
 
@@ -139,6 +141,50 @@ func TestSetup(t *testing.T) {
 	}
 	if got := kinds(t, s); strings.Join(got, " ") != "auth.setup_failed auth.setup_completed" {
 		t.Fatalf("events %v", got)
+	}
+}
+
+// CompleteSetup must reject wrong tokens and already-completed setups before running Argon2id,
+// otherwise unauthenticated callers can saturate CPU and the single-slot Hasher semaphore.
+func TestCompleteSetupDoesNotHashBeforeTokenAndSetupChecks(t *testing.T) {
+	s, _ := newTestService(t)
+	ctx := web(context.Background(), "")
+	token, err := s.SetupToken(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasher := s.Hasher
+	s.Hasher = nil
+
+	// Wrong setup tokens must fail and trigger rate limiting without touching the hasher.
+	for i := range 6 {
+		if _, err := s.CompleteSetup(ctx, "WRONG-TOKEN", "admin", "a long password", "test"); !errors.Is(err, store.ErrBadSetupToken) {
+			t.Fatalf("wrong token %d: %v, want ErrBadSetupToken", i+1, err)
+		}
+	}
+	var limited *RateLimitedError
+	if _, err := s.CompleteSetup(ctx, token, "admin", "a long password", "test"); !errors.As(err, &limited) {
+		t.Fatalf("7th setup attempt: %v, want RateLimitedError", err)
+	}
+
+	// Restore the hasher, clear the limiter, and complete setup normally.
+	s.Hasher = hasher
+	s.Limiter.Succeed(sourceKey(ctx))
+	if _, err := s.CompleteSetup(ctx, token, "admin", "a long password", "test"); err != nil {
+		t.Fatalf("CompleteSetup: %v", err)
+	}
+
+	// Once setup is done, repeated calls must return ErrSetupDone without touching the hasher
+	// and without penalizing the caller's limiter for subsequent logins.
+	s.Hasher = nil
+	for range 10 {
+		if _, err := s.CompleteSetup(ctx, "anything", "admin", "a long password", "test"); !errors.Is(err, store.ErrSetupDone) {
+			t.Fatalf("after setup: %v, want ErrSetupDone", err)
+		}
+	}
+	s.Hasher = hasher
+	if _, err := s.Login(ctx, "admin", "a long password", "test"); err != nil {
+		t.Fatalf("login after post-setup probes: %v", err)
 	}
 }
 

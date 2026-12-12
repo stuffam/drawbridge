@@ -11,5 +11,5 @@
 
 <Diagnostics />
 <WebCertificate username={data.me.user.username} />
-<BackupDownload username={data.me.user.username} />
+<BackupDownload username={data.me.user.username} totpEnabled={data.me.user.totp_enabled} />
 <Snapshots />

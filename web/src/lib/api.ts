@@ -608,13 +608,19 @@ export const api = {
 	/** Goes back to the self-signed certificate. */
 	resetCertificate: () => request<Certificate>('DELETE', '/api/system/certificate'),
 	/**
-	 * Makes a backup and returns the file. It takes the account's password again, and the
-	 * passphrase the file is encrypted with. The server makes the whole file before it sends any
-	 * of it, so what comes back is complete or an error.
+	 * Makes a backup and returns the file. It takes the account's password again (and a code when
+	 * 2FA is on), and the passphrase the file is encrypted with. The server makes the whole file
+	 * before it sends any of it, so what comes back is complete or an error.
 	 */
-	downloadBackup: async (password: string, passphrase: string): Promise<Download> => {
+	downloadBackup: async (
+		password: string,
+		passphrase: string,
+		code?: string
+	): Promise<Download> => {
 		const path = '/api/system/backup';
-		const res = await send('POST', path, { password, passphrase });
+		const body: Record<string, string> = { password, passphrase };
+		if (code) body.code = code;
+		const res = await send('POST', path, body);
 		if (!res.ok) {
 			throw await failure(res, 'POST', path);
 		}

@@ -30,7 +30,7 @@ func (h *handler) downloadBackup(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	b, err := h.svc.CreateBackupFor(r.Context(), sessionFrom(r.Context()).user, req.Password, req.Passphrase)
+	b, err := h.svc.CreateBackupFor(r.Context(), sessionFrom(r.Context()).user, req.Password, req.Code, req.Passphrase)
 	if err != nil {
 		h.fail(w, err)
 		return

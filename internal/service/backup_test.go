@@ -151,7 +151,7 @@ func TestCreateBackupForNeedsThePassword(t *testing.T) {
 	t.Setenv("TMPDIR", tmp)
 
 	for _, wrong := range []string{"not the password", ""} {
-		b, err := s.CreateBackupFor(ctx, login.User, wrong, backupPassphrase)
+		b, err := s.CreateBackupFor(ctx, login.User, wrong, "", backupPassphrase)
 		if !errors.Is(err, ErrWrongPassword) || !model.IsInvalid(err) || b != nil {
 			t.Fatalf("password %q: err = %v, backup %v", wrong, err, b)
 		}
@@ -164,7 +164,7 @@ func TestCreateBackupForNeedsThePassword(t *testing.T) {
 		t.Errorf("a refused backup left %d files in the temp directory", len(left))
 	}
 
-	b, err := s.CreateBackupFor(ctx, login.User, password, backupPassphrase)
+	b, err := s.CreateBackupFor(ctx, login.User, password, "", backupPassphrase)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,9 +188,9 @@ func TestCreateBackupForIsRateLimited(t *testing.T) {
 	s, _, ctx, login, password := tokenEnv(t)
 	withKeyFile(t, s)
 	for range 6 {
-		_, _ = s.CreateBackupFor(ctx, login.User, "wrong", backupPassphrase)
+		_, _ = s.CreateBackupFor(ctx, login.User, "wrong", "", backupPassphrase)
 	}
-	_, err := s.CreateBackupFor(ctx, login.User, password, backupPassphrase)
+	_, err := s.CreateBackupFor(ctx, login.User, password, "", backupPassphrase)
 	var limited *RateLimitedError
 	if !errors.As(err, &limited) || limited.Wait <= 0 {
 		t.Fatalf("after 6 wrong passwords: err = %v, want a RateLimitedError, even for the right one", err)
@@ -205,22 +205,82 @@ func TestCreateBackupForIsRateLimited(t *testing.T) {
 // its attempts, and a daemon that can't make backups says so without touching either.
 func TestCreateBackupForRefusals(t *testing.T) {
 	s, _, ctx, login, password := tokenEnv(t)
-	if _, err := s.CreateBackupFor(ctx, login.User, password, backupPassphrase); !errors.Is(err, ErrNoBackup) {
+	if _, err := s.CreateBackupFor(ctx, login.User, password, "", backupPassphrase); !errors.Is(err, ErrNoBackup) {
 		t.Errorf("with no key file configured: err %v, want ErrNoBackup", err)
 	}
 	withKeyFile(t, s)
 	for range 10 {
-		_, err := s.CreateBackupFor(ctx, login.User, "wrong", "short")
+		_, err := s.CreateBackupFor(ctx, login.User, "wrong", "", "short")
 		if !errors.Is(err, backup.ErrWeakPassphrase) || !model.IsInvalid(err) {
 			t.Fatalf("a short passphrase: err %v", err)
 		}
 	}
-	if b, err := s.CreateBackupFor(ctx, login.User, password, backupPassphrase); err != nil {
+	if b, err := s.CreateBackupFor(ctx, login.User, password, "", backupPassphrase); err != nil {
 		t.Errorf("the account was limited by refused passphrases: %v", err)
 	} else {
 		_ = b.Close()
 	}
 	if got := kinds(t, s); slices.Contains(got, "auth.backup_failed") {
 		t.Errorf("events %v: a weak passphrase was counted as a wrong password", got)
+	}
+}
+
+// When 2FA is enabled, downloading a backup asks for a code alongside the password, because the
+// backup contains the TOTP secret beside the key that decrypts it.
+func TestCreateBackupForRequiresTOTPWhenEnabled(t *testing.T) {
+	e := newTOTPEnv(t)
+	withKeyFile(t, e.s)
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+
+	for _, bad := range []string{"", e.wrongCode()} {
+		b, err := e.s.CreateBackupFor(e.ctx, e.user(t), e.password, bad, backupPassphrase)
+		if !errors.Is(err, ErrBadCode) || !model.IsInvalid(err) || b != nil {
+			t.Fatalf("code %q: err = %v, backup %v", bad, err, b)
+		}
+	}
+	if b, err := e.s.CreateBackupFor(e.ctx, e.user(t), "wrong password", e.code(), backupPassphrase); !errors.Is(err, ErrWrongPassword) || !model.IsInvalid(err) || b != nil {
+		t.Fatalf("wrong password with valid code: err = %v, backup %v", err, b)
+	}
+	if got := kinds(t, e.s); got[len(got)-1] != "auth.backup_failed" || slices.Contains(got, "backup.created") {
+		t.Errorf("events %v: want auth.backup_failed and no backup", got)
+	}
+	if left, _ := os.ReadDir(tmp); len(left) != 0 {
+		t.Errorf("refused backup left %d temp files", len(left))
+	}
+
+	// Valid TOTP code succeeds and spends its step so replay fails.
+	code := e.code()
+	b, err := e.s.CreateBackupFor(e.ctx, e.user(t), e.password, code, backupPassphrase)
+	if err != nil {
+		t.Fatalf("valid TOTP code: %v", err)
+	}
+	_ = b.Close()
+	if _, err := e.s.CreateBackupFor(e.ctx, e.user(t), e.password, code, backupPassphrase); !errors.Is(err, ErrBadCode) {
+		t.Fatalf("replaying spent code: %v, want ErrBadCode", err)
+	}
+
+	// Recovery code works too.
+	b, err = e.s.CreateBackupFor(e.ctx, e.user(t), e.password, e.recovery[0], backupPassphrase)
+	if err != nil {
+		t.Fatalf("valid recovery code: %v", err)
+	}
+	_ = b.Close()
+
+	// Six wrong codes trigger rate limiting even with a password-only confirmation in between.
+	for i := range 5 {
+		if _, err := e.s.CreateBackupFor(e.ctx, e.user(t), e.password, e.wrongCode(), backupPassphrase); !errors.Is(err, ErrBadCode) {
+			t.Fatalf("guess %d: %v", i+1, err)
+		}
+	}
+	if _, _, err := e.s.CreateAPIToken(e.ctx, e.user(t), e.password, "dash"); err != nil {
+		t.Fatalf("CreateAPIToken: %v", err)
+	}
+	if _, err := e.s.CreateBackupFor(e.ctx, e.user(t), e.password, e.wrongCode(), backupPassphrase); !errors.Is(err, ErrBadCode) {
+		t.Fatalf("6th guess: %v", err)
+	}
+	var limited *RateLimitedError
+	if _, err := e.s.CreateBackupFor(e.ctx, e.user(t), e.password, e.code(1), backupPassphrase); !errors.As(err, &limited) || limited.Wait <= 0 {
+		t.Fatalf("after 6 wrong codes: %v, want RateLimitedError", err)
 	}
 }

@@ -38,10 +38,10 @@ func (s *Service) Diagnose(ctx context.Context) ([]diag.Check, error) {
 		in.TunnelErr = err
 	}
 	if s.Rec != nil && s.Rec.Firewall != nil {
-		if _, exists, err := s.Rec.Firewall.Revision(ctx); err != nil {
+		if ok, err := s.Rec.FirewallMatches(ctx, st); err != nil {
 			in.FirewallErr = err
 		} else {
-			in.FirewallLoaded = exists
+			in.FirewallLoaded = ok
 		}
 	}
 
