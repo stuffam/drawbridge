@@ -284,16 +284,40 @@ func TestCheckErrors(t *testing.T) {
 		t.Fatal("a permission error was reported as a missing table")
 	}
 
+	// A listing that isn't JSON (nft 1.0.9's, for a dormant table) is no table this Applier
+	// applied: unchecked before it has applied one, and changed after.
 	k = newKernel(t)
+	a := &Applier{Run: k.run}
 	k.listing = "{not json"
-	if _, err := (&Applier{Run: k.run}).Check(ctx, rs); err == nil {
-		t.Fatal("malformed JSON didn't fail")
+	if got, err := a.Check(ctx, rs); err != nil || got != TableUnchecked {
+		t.Fatalf("Check of a listing that isn't JSON = %v, %v; want TableUnchecked", got, err)
+	}
+	if err := a.Apply(ctx, rs); err != nil {
+		t.Fatal(err)
+	}
+	k.listing = k.listing[:len(k.listing)/2]
+	if got, err := a.Check(ctx, rs); err != nil || got != TableDiffers {
+		t.Fatalf("Check of a listing cut off = %v, %v; want TableDiffers", got, err)
+	}
+
+	// Apply still says when the table it loaded doesn't list back as JSON.
+	k = newKernel(t)
+	garbled := func(ctx context.Context, stdin string, args ...string) ([]byte, error) {
+		out, err := k.run(ctx, stdin, args...)
+		if args[0] == "-j" {
+			return []byte("{not json"), nil
+		}
+		return out, err
+	}
+	if err := (&Applier{Run: garbled}).Apply(ctx, rs); err == nil ||
+		!strings.Contains(err.Error(), "parsing nft's JSON output") {
+		t.Fatalf("Apply = %v, want the listing's failure", err)
 	}
 
 	// A table that can't be listed back after a load leaves nothing to compare with: Apply says
 	// so, and the next check reapplies.
 	k = newKernel(t)
-	a := &Applier{Run: k.run}
+	a = &Applier{Run: k.run}
 	k.listOut, k.listErr = []byte("Error: Operation not permitted"), errors.New("exit status 1")
 	if err := a.Apply(ctx, rs); err == nil || !strings.Contains(err.Error(), "listing it back") {
 		t.Fatalf("Apply = %v, want the listing's failure", err)

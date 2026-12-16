@@ -249,6 +249,13 @@ func (a *Applier) Remove(ctx context.Context) error {
 // Check compares the table in the kernel with the one this Applier last applied for rs.
 func (a *Applier) Check(ctx context.Context, rs Ruleset) (TableState, error) {
 	listed, exists, err := a.list(ctx)
+	if errors.As(err, new(*unreadableError)) {
+		// nft listed the table, but not as JSON. nft 1.0.9 garbles a dormant table's flags: in
+		// Docker Desktop's VM it printed the table's comment in their place, and on CI's
+		// ubuntu-24.04 runner (2026-12-16) its output didn't parse at all. Every table this
+		// process applies lists as JSON, so this one isn't it.
+		listed, exists, err = nil, true, nil
+	}
 	if err != nil {
 		return TableMissing, err
 	}
@@ -278,10 +285,16 @@ func (a *Applier) list(ctx context.Context) ([]byte, bool, error) {
 	}
 	listed, exists, err := normalize(out)
 	if err != nil {
-		return nil, false, fmt.Errorf("parsing nft's JSON output: %w", err)
+		return nil, false, &unreadableError{err}
 	}
 	return listed, exists, nil
 }
+
+// unreadableError is a listing nft printed without an error that isn't JSON.
+type unreadableError struct{ err error }
+
+func (e *unreadableError) Error() string { return "parsing nft's JSON output: " + e.err.Error() }
+func (e *unreadableError) Unwrap() error { return e.err }
 
 // normalize drops from nft's JSON listing what changes when the table hasn't: the metainfo (the
 // version of nft) and the handles, which the kernel numbers anew each time the table is loaded.

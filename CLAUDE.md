@@ -829,6 +829,10 @@ building twice with every source file's modification time changed between the bu
   list the items in different orders (1.1.3 puts the sets after the chains), which is why a
   listing is only compared with one the same nft printed. Loading the table again changes what
   `nft -a list` shows, which is how the kernel test tells a reload apart.
+- nft 1.0.9 garbles a dormant table's `flags` in `nft -j` (2026-12-16): in Docker Desktop's VM it
+  printed the table's comment in their place, and on CI's ubuntu-24.04 runner its output didn't
+  parse (`unexpected EOF`), which failed every reconcile until `Check` took a listing it can't
+  parse for a table that differs. The plain `nft list` showed `flags dormant` correctly on both.
 - The terminal QR code (rsc.io/qr, which always uses mask 0) decodes byte for byte back to the
   rendered config with zbarimg.
 - `go test ./...` also finds a Go package inside `web/node_modules` (from `flatted`). The
