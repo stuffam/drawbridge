@@ -737,6 +737,10 @@ vulnerability database as of 2026-10-01):
   documentation; not observed here), and CI's "Vulnerabilities (Go)" job fails on it, so a
   vulnerability newly disclosed in a dependency can fail a change that didn't cause it: update what
   the finding names.
+- govulncheck judges the standard library by the Go that runs it, so a finding there fails CI until
+  CI's Go has the fix (2026-12-16, GO-2026-7052: x/net v0.62.0 and Go 1.27.4, fixed in v0.64.0 and
+  1.27.5). `GO_VERSION: "1.27.x"` alone gave every job the runner's cached 1.27.4 that day, so each
+  `setup-go` step in `ci.yml` and `release.yml` sets `check-latest: true`.
 - nfpm writes an alternative through to the control file: `recommends: systemd-timesyncd |
   time-daemon` gives `Recommends: wireguard-tools, systemd-timesyncd | time-daemon`. The package's
   fields are `Depends: nftables` and those recommendations, and `scripts/release-verify.sh` checks

@@ -18,7 +18,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Build with the newest supported Go. go.mod's `go` line is only the minimum.
+  # Build with the newest supported Go. go.mod's `go` line is only the minimum. Every setup-go
+  # step sets check-latest: without it, setup-go settles "1.27.x" from the runner's cache, which
+  # can lag a security release (1.27.4 when 1.27.5 fixed GO-2026-7052).
   GO_VERSION: "1.27.x"
   NODE_VERSION: "24"
   # Keep in step with GOLANGCI_LINT_VERSION in the Makefile.
@@ -33,6 +35,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
       - uses: golangci/golangci-lint-action@v9
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
@@ -84,6 +87,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -129,6 +133,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
       - name: Kernel modules and nft
         if: runner.environment == 'github-hosted'
         run: |
@@ -179,6 +184,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
       - run: make vuln
 
   release-scripts:
@@ -202,6 +208,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
       - run: make spell
 
   packages:
@@ -216,6 +223,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
       - uses: actions/download-artifact@v8
         with:
           name: web-build
