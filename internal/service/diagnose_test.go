@@ -65,6 +65,22 @@ func TestDiagnoseReadsTheTunnelAndTheFirewallTable(t *testing.T) {
 	if c := byID(t, checks, "firewall-table"); c.Status != diag.Pass {
 		t.Errorf("firewall-table = %+v", c)
 	}
+	// A table that's there but isn't the one applied is told apart from a missing one.
+	fw := svc.Rec.Firewall.(*memFirewall)
+	applied := fw.rev
+	for _, tc := range []struct {
+		rev  string
+		want diag.Status
+	}{{"changed elsewhere", diag.Warn}, {"", diag.Fail}, {applied, diag.Pass}} {
+		fw.rev = tc.rev
+		got, err := svc.Diagnose(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c := byID(t, got, "firewall-table"); c.Status != tc.want {
+			t.Errorf("table %q: firewall-table = %+v, want %s", tc.rev, c, tc.want)
+		}
+	}
 	// A fresh install has no endpoint yet, and public DNS servers, which aren't tested.
 	if c := byID(t, checks, "endpoint"); c.Status != diag.Fail {
 		t.Errorf("endpoint = %+v, want a fail until one is set", c)

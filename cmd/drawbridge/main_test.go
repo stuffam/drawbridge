@@ -119,8 +119,15 @@ func (f *memFirewall) Apply(_ context.Context, rs firewall.Ruleset) error {
 	return nil
 }
 func (f *memFirewall) Remove(context.Context) error { f.rev = ""; return nil }
-func (f *memFirewall) Matches(_ context.Context, rs firewall.Ruleset) (bool, error) {
-	return f.rev != "" && f.rev == rs.Revision, nil
+func (f *memFirewall) Check(_ context.Context, rs firewall.Ruleset) (firewall.TableState, error) {
+	switch f.rev {
+	case "":
+		return firewall.TableMissing, nil
+	case rs.Revision:
+		return firewall.TableMatches, nil
+	default:
+		return firewall.TableDiffers, nil
+	}
 }
 
 type fakeEnv struct {

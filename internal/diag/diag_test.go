@@ -391,6 +391,7 @@ func TestFirewallTable(t *testing.T) {
 	runCases(t, []tc{
 		{"loaded", func(f *fixture) {}, "firewall-table", Pass, "loaded", ""},
 		{"missing", func(f *fixture) { f.in.FirewallLoaded = false }, "firewall-table", Fail, "isn't loaded", "within 30 seconds"},
+		{"changed", func(f *fixture) { f.in.FirewallDiffers = true }, "firewall-table", Warn, "is loaded, but isn't the one", "applies it again within 30 seconds"},
 		{"tunnel stopped", func(f *fixture) { f.in.TunnelUp, f.in.FirewallLoaded = false, false }, "firewall-table", Skip, "tunnel is stopped", ""},
 		{"unreadable", func(f *fixture) { f.in.FirewallErr = errors.New("nft: not permitted") }, "firewall-table", Skip, "not permitted", ""},
 	})

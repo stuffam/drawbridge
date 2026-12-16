@@ -94,10 +94,13 @@ type Input struct {
 	// this server's own VPN addresses found.
 	DNS       []netip.Addr
 	DNSProbes []DNSResult
-	// FirewallLoaded is whether Drawbridge's nftables table is in the kernel;
-	// FirewallErr is set when that couldn't be read.
-	FirewallLoaded bool
-	FirewallErr    error
+	// FirewallLoaded is whether Drawbridge's nftables table is in the kernel, and
+	// FirewallDiffers whether it differs from the one the daemon applied for the current
+	// settings (something else changed it, or the settings changed a moment ago); FirewallErr
+	// is set when the table couldn't be read.
+	FirewallLoaded  bool
+	FirewallDiffers bool
+	FirewallErr     error
 }
 
 // DNSResult is one test query to one of the server's own resolver addresses.
