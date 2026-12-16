@@ -98,18 +98,28 @@ func (s *Service) CreateBackup(ctx context.Context, passphrase string) (*BackupF
 }
 
 // CreateBackupFor is CreateBackup for a logged-in account, the web UI's download. It takes the
-// account's password again, because the file holds every secret the server has, and a session
-// alone (a hijacked one, a browser left open) mustn't be able to carry them off. A wrong password
-// counts against the same limits as a login. The passphrase is checked first, so a short one
-// costs the account nothing.
-func (s *Service) CreateBackupFor(ctx context.Context, u store.User, password, passphrase string) (*BackupFile, error) {
+// account's password again — and a TOTP or recovery code when 2FA is enabled — because the file
+// holds every secret the server has (including the TOTP secret beside the key that decrypts it),
+// and a session alone (a hijacked one, a browser left open) mustn't be able to carry them off. A
+// wrong password or code counts against the same limits as a login; a right password with no code
+// asks for one (confirmFactors). The passphrase is checked first, so a short one costs the account
+// nothing. The code is used up when it's accepted, before the file is made, so a backup that fails
+// after that has spent it: making the file before checking the code would let wrong codes make
+// database snapshots, and the backup guide tells the admin to try again with the app's next code.
+func (s *Service) CreateBackupFor(ctx context.Context, u store.User, password, code, passphrase string) (*BackupFile, error) {
 	if s.SecretKeyPath == "" {
 		return nil, ErrNoBackup
 	}
 	if _, err := backup.Check(passphrase); err != nil {
 		return nil, &model.InvalidError{Err: err}
 	}
-	if err := s.confirmPassword(ctx, u, password, "auth.backup_failed"); err != nil {
+	var err error
+	if u.TOTPEnabled() {
+		err = s.confirmFactors(ctx, u, password, code, "auth.backup_failed")
+	} else {
+		err = s.confirmPassword(ctx, u, password, "auth.backup_failed")
+	}
+	if err != nil {
 		return nil, err
 	}
 	return s.CreateBackup(ctx, passphrase)

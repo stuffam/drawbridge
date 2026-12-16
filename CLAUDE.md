@@ -417,6 +417,15 @@ These are the rules most likely to get silently broken.
     themselves (see the migration rules below).
   - The reconciler is idempotent and serialized by a lock. It also runs every 30 s to correct
     drift.
+  - The firewall's drift check (`firewall.Applier.Check`) compares the whole table with what `nft
+    -j list table` showed right after this process applied it, the `metainfo` and the handles
+    aside, and never with JSON written by hand, whose shape changes between versions of nft. A
+    flushed chain, a changed rule, `flags dormant`, or an extra element is drift, though none of
+    them changes the revision in the table's comment. A process that hasn't applied the table
+    itself (the daemon, after the tunnel unit) gets `TableUnchecked`, and applies the table once
+    without reporting it, so a daemon's start logs no `tunnel.drift_corrected`. `TestEndToEnd`
+    checks that, makes each change in a real kernel, and checks that an unchanged table isn't
+    loaded again (ADR 0006, amended).
 - **Live changes never disrupt other clients.** Peers are diffed and updated in place
   (`ReplaceAllowedIPs`). The interface is never recreated to apply a change. Rotating the
   server's key is the one deliberate exception: every client stops until it has its new config.
@@ -556,16 +565,19 @@ These are the rules most likely to get silently broken.
   clear the limiter's failures only after the password *and* the code have both passed. Clearing
   them after the password alone would let someone who has the password guess the six-digit code
   without limit (`TestWrongCodesAreLimitedWhateverThePassword`, `TestDisableTOTPLimitsWrongCodes`).
-  A right password with no code is the login's first step, not a failure, and counts for nothing.
+  So `confirmPassword`, the password-only check (an API token, a certificate), clears them only for
+  an account without 2FA (`TestConfirmPasswordDoesNotResetTOTPLimiter`). A right password with no
+  code asks for the code (`ErrTOTPRequired`, the error code `totp_required`), in a login and in
+  `confirmFactors` alike, and counts for nothing: in `confirmFactors` it's invalid input, a 400.
   `auth.VerifyTOTP` takes only a step later than `totp_last_step`, which `Store.UseTOTPStep`
   advances in one conditional `UPDATE`, so a code is never taken twice and two logins can't share
   one (`TestLoginRefusesACodeUsedAlready`, `TestUseTOTPStepIsAtomic`). Recovery codes are kept
   only as hashes and removed in the transaction that checks them. Turning 2FA on or off, and
   making new codes, take the password again (and a code, except the first), and end the other
-  sessions. A wrong password or code from a logged-in session is a 400, never a 401, which the web
-  app takes for a lapsed session. The secret, its `otpauth://` address, and the codes appear in
-  one response each and nowhere else: not in a view, an event, or a log line
-  (`TestEnrollAndEnableTOTP`).
+  sessions. The web backup takes a code too, because the file holds the secret beside the key. A
+  wrong password or code from a logged-in session is a 400, never a 401, which the web app takes
+  for a lapsed session. The secret, its `otpauth://` address, and the codes appear in one response
+  each and nowhere else: not in a view, an event, or a log line (`TestEnrollAndEnableTOTP`).
 - **Never retry an AdGuard Home 401 on a timer.** Five refusals block the daemon's address for
   15 minutes, and then the right password is refused too ("Verified facts"). A test remembers
   a refused account for 30 seconds, and the sync stops on a 401 until the connection changes, or
@@ -585,9 +597,11 @@ These are the rules most likely to get silently broken.
   integrity check, and the key opens the database) before it moves anything, keeps what it
   replaces with a time in the name, and undoes its moves on a failure. The tests for each of those
   are in `internal/backup/restore_test.go`. Each is a mutation check. The web download
-  (`POST /api/system/backup`) takes the account's password again (`confirmPassword`, shared with
-  making an API token, so a wrong one counts against the login limits), makes the whole file
-  before it sends any of it, and writes each piece under its own deadline. Snapshots are listed
+  (`POST /api/system/backup`) takes the account's password again, and a code when 2FA is on
+  (`confirmFactors`; without 2FA `confirmPassword`, shared with making an API token), so a wrong
+  one counts against the login limits. It uses the code up before it makes the file, so a backup
+  that fails after that has spent it (the guide says so). It makes the whole file before it sends
+  any of it, and writes each piece under its own deadline. Snapshots are listed
   in the web UI and never downloadable: they have no passphrase.
 - **Migrations are append-only, and each ships with its fixture.** A shipped migration is never
   edited, renumbered, or removed: a database that applied it keeps the old text, and records only
@@ -803,9 +817,22 @@ building twice with every source file's modification time changed between the bu
 - Go's `http.ServeMux` answers a path containing `..` with a 307 redirect to the cleaned path,
   and it refuses to register `GET /` alongside a method-less `/api/` pattern (it panics about
   the conflict).
-- nftables 1.0.9 keeps a table's `comment` and reports it in `nft -j list table`. That's how
-  the drift check reads the ruleset's revision. A transaction of `table …; delete table …;
+- nftables 1.0.9 keeps a table's `comment` and reports it in `nft -j list table`, so the
+  revision is part of what the drift check compares. A transaction of `table …; delete table …;
   table … { … }` replaces the table atomically, even when it doesn't exist yet.
+- `nft -j list table inet drawbridge` (2026-12-13, nftables 1.1.3 in `golang:1.26` and 1.0.9 in
+  `ubuntu:24.04`, in Docker with `CAP_NET_ADMIN`; the kernel tests in Docker Desktop's VM too):
+  with the `metainfo` item and every `handle` dropped, two listings of an unchanged table are
+  identical, and so is a listing after the same ruleset is loaded again. Each of these changed it,
+  on both versions: `flags dormant`, a flushed chain or set, an added element or rule, the
+  loopback accept replaced by `iif eth0 accept`, and the MSS clamp set to 500. The two versions
+  list the items in different orders (1.1.3 puts the sets after the chains), which is why a
+  listing is only compared with one the same nft printed. Loading the table again changes what
+  `nft -a list` shows, which is how the kernel test tells a reload apart.
+- nft 1.0.9 garbles a dormant table's `flags` in `nft -j` (2026-12-16): in Docker Desktop's VM it
+  printed the table's comment in their place, and on CI's ubuntu-24.04 runner its output didn't
+  parse (`unexpected EOF`), which failed every reconcile until `Check` took a listing it can't
+  parse for a table that differs. The plain `nft list` showed `flags dormant` correctly on both.
 - The terminal QR code (rsc.io/qr, which always uses mask 0) decodes byte for byte back to the
   rendered config with zbarimg.
 - `go test ./...` also finds a Go package inside `web/node_modules` (from `flatted`). The

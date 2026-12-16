@@ -30,7 +30,7 @@ type State interface {
 type Firewall interface {
 	Apply(ctx context.Context, rs firewall.Ruleset) error
 	Remove(ctx context.Context) error
-	Revision(ctx context.Context) (string, bool, error)
+	Check(ctx context.Context, rs firewall.Ruleset) (firewall.TableState, error)
 }
 
 // Locker serializes reconciles across processes: the tunnel unit and the daemon.
@@ -133,7 +133,7 @@ func (dryWG) AddAddr(string, netip.Prefix) error     { return nil }
 func (dryWG) DelAddr(string, netip.Prefix) error     { return nil }
 func (dryWG) SetUp(string) error                     { return nil }
 
-// dryFirewall reads the real table's revision and applies nothing.
+// dryFirewall checks the real table and applies nothing.
 type dryFirewall struct{ Firewall }
 
 func (dryFirewall) Apply(context.Context, firewall.Ruleset) error { return nil }
@@ -178,7 +178,7 @@ func (r *Reconciler) runOn(ctx context.Context, create bool, t target) (Result, 
 	return res, errors.Join(fwErr, wgErr)
 }
 
-func (r *Reconciler) syncFirewall(ctx context.Context, t target, s model.Settings, res *Result) error {
+func (r *Reconciler) ruleset(s model.Settings) firewall.Ruleset {
 	rules := firewall.Rules{
 		Interface:       s.Interface,
 		IPv4:            s.IPv4,
@@ -193,13 +193,29 @@ func (r *Reconciler) syncFirewall(ctx context.Context, t target, s model.Setting
 		}
 		rules.AdminAllowed = lan.Allowlist(s.AdminSources(), lanPrefixes)
 	}
-	rs := firewall.Render(rules)
-	current, exists, err := t.fw.Revision(ctx)
+	return firewall.Render(rules)
+}
+
+// FirewallState compares the kernel's table with the ruleset for s, for the doctor. It reads,
+// and changes nothing.
+func (r *Reconciler) FirewallState(ctx context.Context, s model.Settings) (firewall.TableState, error) {
+	return r.Firewall.Check(ctx, r.ruleset(s))
+}
+
+func (r *Reconciler) syncFirewall(ctx context.Context, t target, s model.Settings, res *Result) error {
+	rs := r.ruleset(s)
+	state, err := t.fw.Check(ctx, rs)
 	if err != nil {
 		return err
 	}
-	if exists && current == rs.Revision {
+	switch state {
+	case firewall.TableMatches:
 		return nil
+	case firewall.TableUnchecked:
+		// This process has applied no table to compare with (the daemon after the tunnel unit
+		// loaded it at boot), so it applies one. Whether the table it replaces differed can't be
+		// told, so it isn't reported as a change: every start of the daemon would log drift.
+		return t.fw.Apply(ctx, rs)
 	}
 	if err := t.fw.Apply(ctx, rs); err != nil {
 		return err

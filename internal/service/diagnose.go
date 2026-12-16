@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/stuffam/drawbridge/internal/diag"
+	"github.com/stuffam/drawbridge/internal/firewall"
 	"github.com/stuffam/drawbridge/internal/tlscert"
 	"github.com/stuffam/drawbridge/internal/wg"
 )
@@ -38,10 +39,13 @@ func (s *Service) Diagnose(ctx context.Context) ([]diag.Check, error) {
 		in.TunnelErr = err
 	}
 	if s.Rec != nil && s.Rec.Firewall != nil {
-		if _, exists, err := s.Rec.Firewall.Revision(ctx); err != nil {
+		if state, err := s.Rec.FirewallState(ctx, st); err != nil {
 			in.FirewallErr = err
 		} else {
-			in.FirewallLoaded = exists
+			// An unchecked table is one the daemon hasn't applied yet (it does at its first
+			// reconcile): it's loaded, and nothing says it differs.
+			in.FirewallLoaded = state != firewall.TableMissing
+			in.FirewallDiffers = state == firewall.TableDiffers
 		}
 	}
 

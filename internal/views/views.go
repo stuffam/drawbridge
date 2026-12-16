@@ -95,10 +95,12 @@ type BackupRequest struct {
 	Passphrase string `json:"passphrase"`
 }
 
-// BackupDownloadRequest asks for a backup from the web UI. Password is the account's own, asked
-// for again because the file holds every secret the server has; Passphrase encrypts the file.
+// BackupDownloadRequest asks for a backup from the web UI. Password is the account's own (and
+// Code is required when 2FA is enabled), asked for again because the file holds every secret the
+// server has; Passphrase encrypts the file.
 type BackupDownloadRequest struct {
 	Password   string `json:"password"`
+	Code       string `json:"code,omitempty"`
 	Passphrase string `json:"passphrase"`
 }
 
@@ -394,7 +396,8 @@ type ClientPatch struct {
 type Error struct {
 	Error string `json:"error"`
 	// Code is set when a client has to tell the error from others of its status; "totp_required"
-	// for a login whose password was right and needs a code too.
+	// when the password was right and a code is needed too: a login (401), or a backup or a change
+	// to 2FA that sent none (400).
 	Code string `json:"code,omitempty"`
 }
 

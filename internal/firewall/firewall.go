@@ -16,6 +16,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -23,8 +24,8 @@ import (
 // Table is the nftables table Drawbridge owns.
 const Table = "inet drawbridge"
 
-// commentPrefix starts the table's comment, which records the ruleset's revision so the
-// drift check can tell whether the table in the kernel is the one Drawbridge rendered.
+// commentPrefix starts the table's comment, which records the ruleset's revision, so the table
+// in the kernel says which ruleset it is.
 const commentPrefix = "drawbridge rev "
 
 // Rules are the inputs to the ruleset. Every field is a validated value (model.Settings
@@ -147,11 +148,57 @@ func Nft(ctx context.Context, stdin string, args ...string) ([]byte, error) {
 }
 
 // Applier applies and inspects Drawbridge's table.
+//
+// The drift check compares the whole table, not its revision alone. Right after Apply loads a
+// ruleset, the Applier lists the table as the kernel has it and keeps that listing; a later
+// listing that differs in anything (a rule, an element of a set, a chain's hook or priority, the
+// table's flags) means something else changed the table. nft's output is only ever compared with
+// nft's own output, never with a listing written out by hand, so the check doesn't depend on how
+// a version of nft prints its JSON.
 type Applier struct {
 	Run Runner
 	// SavePath, when set, receives a copy of each ruleset Apply loads, so the admin can
 	// read what's in the kernel (docs/PLAN.md §4.4).
 	SavePath string
+
+	mu sync.Mutex
+	// applied is the table as the kernel listed it right after the last Apply (normalized), and
+	// appliedRev the revision of that ruleset. Both are empty until this Applier has applied one:
+	// a table loaded by another process, or by this one before it restarted, is never taken on
+	// trust, so Check reports it as TableUnchecked.
+	applied    []byte
+	appliedRev string
+}
+
+// TableState is what Check found in the kernel.
+type TableState int
+
+const (
+	// TableMissing means the kernel has no `table inet drawbridge`.
+	TableMissing TableState = iota
+	// TableUnchecked means the table is there, but this Applier has applied none to compare it
+	// with: another process loaded it (the tunnel unit, at boot), or this one did before it
+	// restarted. It may well be right; nothing can tell.
+	TableUnchecked
+	// TableDiffers means the table is there, but isn't the one this Applier last applied for the
+	// ruleset: something changed it, or it was applied for other settings.
+	TableDiffers
+	// TableMatches means the table is exactly the one this Applier applied for the ruleset.
+	TableMatches
+)
+
+func (s TableState) String() string {
+	switch s {
+	case TableMissing:
+		return "missing"
+	case TableUnchecked:
+		return "unchecked"
+	case TableDiffers:
+		return "differs"
+	case TableMatches:
+		return "matches"
+	}
+	return "TableState(" + strconv.Itoa(int(s)) + ")"
 }
 
 // NewApplier returns an Applier that runs the nft binary and saves each applied ruleset
@@ -164,11 +211,22 @@ func NewApplier(savePath string) *Applier {
 // delete it, then define it. nft applies the whole file atomically.
 const replacePrefix = "table " + Table + "\ndelete table " + Table + "\n"
 
-// Apply replaces the table with the ruleset in one transaction.
+// Apply replaces the table with the ruleset in one transaction, then lists it back for Check.
 func (a *Applier) Apply(ctx context.Context, rs Ruleset) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.applied, a.appliedRev = nil, ""
 	if out, err := a.Run(ctx, replacePrefix+rs.Text, "-f", "-"); err != nil {
 		return fmt.Errorf("applying the nftables ruleset: %w: %s", err, bytes.TrimSpace(out))
 	}
+	listed, exists, err := a.list(ctx)
+	if err != nil {
+		return fmt.Errorf("the ruleset is applied, but listing it back failed: %w", err)
+	}
+	if !exists {
+		return errors.New("the ruleset is applied, but listing it back found no table")
+	}
+	a.applied, a.appliedRev = listed, rs.Revision
 	if a.SavePath != "" {
 		if err := os.WriteFile(a.SavePath, []byte(rs.Text), 0o600); err != nil {
 			return fmt.Errorf("the ruleset is applied, but saving a copy failed: %w", err)
@@ -179,38 +237,95 @@ func (a *Applier) Apply(ctx context.Context, rs Ruleset) error {
 
 // Remove deletes the table. A missing table isn't an error.
 func (a *Applier) Remove(ctx context.Context) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.applied, a.appliedRev = nil, ""
 	if out, err := a.Run(ctx, replacePrefix, "-f", "-"); err != nil {
 		return fmt.Errorf("removing the nftables table: %w: %s", err, bytes.TrimSpace(out))
 	}
 	return nil
 }
 
-// Revision returns the revision of the table in the kernel, and false if the table
-// doesn't exist.
-func (a *Applier) Revision(ctx context.Context) (string, bool, error) {
+// Check compares the table in the kernel with the one this Applier last applied for rs.
+func (a *Applier) Check(ctx context.Context, rs Ruleset) (TableState, error) {
+	listed, exists, err := a.list(ctx)
+	if errors.As(err, new(*unreadableError)) {
+		// nft listed the table, but not as JSON. nft 1.0.9 garbles a dormant table's flags: in
+		// Docker Desktop's VM it printed the table's comment in their place, and on CI's
+		// ubuntu-24.04 runner (2026-12-16) its output didn't parse at all. Every table this
+		// process applies lists as JSON, so this one isn't it.
+		listed, exists, err = nil, true, nil
+	}
+	if err != nil {
+		return TableMissing, err
+	}
+	if !exists {
+		return TableMissing, nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch {
+	case a.applied == nil:
+		return TableUnchecked, nil
+	case a.appliedRev == rs.Revision && bytes.Equal(listed, a.applied):
+		return TableMatches, nil
+	default:
+		return TableDiffers, nil
+	}
+}
+
+// list returns the table as the kernel has it, normalized, and false if there is none.
+func (a *Applier) list(ctx context.Context) ([]byte, bool, error) {
 	out, err := a.Run(ctx, "", "-j", "list", "table", "inet", "drawbridge")
 	if err != nil {
 		if bytes.Contains(out, []byte("No such file or directory")) {
-			return "", false, nil
+			return nil, false, nil
 		}
-		return "", false, fmt.Errorf("listing the nftables table: %w: %s", err, bytes.TrimSpace(out))
+		return nil, false, fmt.Errorf("listing the nftables table: %w: %s", err, bytes.TrimSpace(out))
 	}
+	listed, exists, err := normalize(out)
+	if err != nil {
+		return nil, false, &unreadableError{err}
+	}
+	return listed, exists, nil
+}
+
+// unreadableError is a listing nft printed without an error that isn't JSON.
+type unreadableError struct{ err error }
+
+func (e *unreadableError) Error() string { return "parsing nft's JSON output: " + e.err.Error() }
+func (e *unreadableError) Unwrap() error { return e.err }
+
+// normalize drops from nft's JSON listing what changes when the table hasn't: the metainfo (the
+// version of nft) and the handles, which the kernel numbers anew each time the table is loaded.
+// It keeps everything else in nft's order, and reports whether the listing has a table.
+func normalize(out []byte) ([]byte, bool, error) {
+	dec := json.NewDecoder(bytes.NewReader(out))
+	dec.UseNumber()
 	var listing struct {
-		Nftables []struct {
-			Table *struct {
-				Comment string `json:"comment"`
-			} `json:"table"`
-		} `json:"nftables"`
+		Nftables []map[string]any `json:"nftables"`
 	}
-	if err := json.Unmarshal(out, &listing); err != nil {
-		return "", false, fmt.Errorf("parsing nft's JSON output: %w", err)
+	if err := dec.Decode(&listing); err != nil {
+		return nil, false, err
 	}
+	items := make([]map[string]any, 0, len(listing.Nftables))
+	hasTable := false
 	for _, item := range listing.Nftables {
-		if item.Table != nil {
-			return strings.TrimPrefix(item.Table.Comment, commentPrefix), true, nil
+		if _, ok := item["metainfo"]; ok {
+			continue
 		}
+		if _, ok := item["table"]; ok {
+			hasTable = true
+		}
+		for _, v := range item {
+			if obj, ok := v.(map[string]any); ok {
+				delete(obj, "handle")
+			}
+		}
+		items = append(items, item)
 	}
-	return "", false, nil
+	b, err := json.Marshal(items)
+	return b, hasTable, err
 }
 
 // Memory holds the ruleset in memory instead of the kernel. `drawbridge serve --backend
@@ -236,9 +351,16 @@ func (m *Memory) Remove(context.Context) error {
 	return nil
 }
 
-// Revision returns the recorded revision.
-func (m *Memory) Revision(context.Context) (string, bool, error) {
+// Check compares the recorded revision with rs's.
+func (m *Memory) Check(_ context.Context, rs Ruleset) (TableState, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.rev, m.rev != "", nil
+	switch m.rev {
+	case "":
+		return TableMissing, nil
+	case rs.Revision:
+		return TableMatches, nil
+	default:
+		return TableDiffers, nil
+	}
 }

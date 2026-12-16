@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 
 	"github.com/stuffam/drawbridge/internal/auth"
 	"github.com/stuffam/drawbridge/internal/model"
@@ -98,7 +99,7 @@ func (s *Service) DisableTOTP(ctx context.Context, u store.User, current store.S
 	if !u.TOTPEnabled() {
 		return store.ErrTOTPOff
 	}
-	if err := s.confirmFactors(ctx, u, password, code); err != nil {
+	if err := s.confirmFactors(ctx, u, password, code, "auth.totp_failed"); err != nil {
 		return err
 	}
 	if _, err := s.Store.DisableTOTP(ctx, u.ID, current.ID); err != nil {
@@ -115,7 +116,7 @@ func (s *Service) NewRecoveryCodes(ctx context.Context, u store.User, password, 
 	if !u.TOTPEnabled() {
 		return nil, store.ErrTOTPOff
 	}
-	if err := s.confirmFactors(ctx, u, password, code); err != nil {
+	if err := s.confirmFactors(ctx, u, password, code, "auth.totp_failed"); err != nil {
 		return nil, err
 	}
 	codes, hashes, err := auth.NewRecoveryCodes()
@@ -154,21 +155,29 @@ func (s *Service) DisableTOTPFor(ctx context.Context, username string) (u store.
 }
 
 // confirmFactors checks the password and a code of a logged-in account, before a change to its
-// second factor. Both count against the login limits when wrong, and the failures are forgiven
-// only when both are right: forgiving them after the password alone would let a session that has
-// the password try codes without limit.
-func (s *Service) confirmFactors(ctx context.Context, u store.User, password, code string) error {
+// second factor or an operation that exports secrets. Both count against the login limits when
+// wrong, and the failures are forgiven only when both are right: forgiving them after the password
+// alone would let a session that has the password try codes without limit.
+//
+// A right password with no code is a request for the code, as it is in a login, and not a wrong
+// code: it counts for nothing and forgives nothing, and the error (ErrTOTPRequired, as invalid
+// input so it's a 400 and not the 401 of a lapsed session) carries the code "totp_required". A
+// page opened before 2FA was turned on has no field for the code, and learns from it to show one.
+func (s *Service) confirmFactors(ctx context.Context, u store.User, password, code, failed string) error {
 	keys := []string{sourceKey(ctx), auth.AccountKey(u.ID)}
 	if wait := s.Limiter.Wait(keys...); wait > 0 {
 		return &RateLimitedError{Wait: wait}
 	}
-	if err := s.checkPassword(ctx, u, password, "auth.totp_failed", keys); err != nil {
+	if err := s.checkPassword(ctx, u, password, failed, keys); err != nil {
 		return err
+	}
+	if strings.TrimSpace(code) == "" {
+		return &model.InvalidError{Err: ErrTOTPRequired}
 	}
 	recovery, left, err := s.useSecondFactor(ctx, u, code)
 	if errors.Is(err, ErrBadCode) {
 		s.Limiter.Fail(keys...)
-		s.record(ctx, Event{Kind: "auth.totp_failed", Data: map[string]string{"reason": "wrong code"}})
+		s.record(ctx, Event{Kind: failed, Data: map[string]string{"reason": "wrong code"}})
 		return &model.InvalidError{Err: ErrBadCode}
 	}
 	if err != nil {

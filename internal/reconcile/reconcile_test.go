@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -45,8 +46,15 @@ func (f *fakeFirewall) Remove(context.Context) error {
 	return nil
 }
 
-func (f *fakeFirewall) Revision(context.Context) (string, bool, error) {
-	return f.revision, f.exists, nil
+func (f *fakeFirewall) Check(_ context.Context, rs firewall.Ruleset) (firewall.TableState, error) {
+	switch {
+	case !f.exists:
+		return firewall.TableMissing, nil
+	case f.revision != rs.Revision:
+		return firewall.TableDiffers, nil
+	default:
+		return firewall.TableMatches, nil
+	}
 }
 
 type env struct {
@@ -275,6 +283,74 @@ func TestFirewallRevisionMismatchIsReapplied(t *testing.T) {
 	e.sync(t)
 	if e.fw.applied != 3 {
 		t.Fatalf("applied %d times after turning isolation off", e.fw.applied)
+	}
+}
+
+// fakeNft is an nft that holds one table. Loading it numbers the handles anew, as the kernel
+// does, and a listing shows it as it was loaded until the test changes it behind the reconciler's
+// back.
+type fakeNft struct {
+	applied  int
+	flushed  bool
+	loaded   bool
+	revision string
+}
+
+func (f *fakeNft) run(_ context.Context, stdin string, args ...string) ([]byte, error) {
+	if slices.Equal(args, []string{"-f", "-"}) {
+		f.applied++
+		f.loaded, f.flushed = true, false
+		for line := range strings.SplitSeq(stdin, "\n") {
+			if rest, ok := strings.CutPrefix(strings.TrimSpace(line), `comment "`); ok {
+				f.revision = strings.TrimSuffix(rest, `"`)
+			}
+		}
+		return nil, nil
+	}
+	if !f.loaded {
+		return []byte("Error: No such file or directory"), errors.New("exit status 1")
+	}
+	h := 10 * f.applied
+	rule := fmt.Sprintf(`,{"rule":{"family":"inet","table":"drawbridge","chain":"forward","handle":%d,`+
+		`"expr":[{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":"wg0"}},{"drop":null}]}}`, h+2)
+	if f.flushed {
+		rule = ""
+	}
+	return fmt.Appendf(nil, `{"nftables":[{"metainfo":{"version":"1.1.3"}},`+
+		`{"table":{"family":"inet","name":"drawbridge","handle":%d,"comment":%q}},`+
+		`{"chain":{"family":"inet","table":"drawbridge","name":"forward","handle":%d,"type":"filter","hook":"forward","prio":0,"policy":"accept"}}%s]}`,
+		h, f.revision, h+1, rule), nil
+}
+
+// A table changed by something else keeps the revision in its comment, so the reconciler has to
+// see the change in the table itself, reapply it once, and leave it alone after.
+func TestFirewallChangedElsewhereIsReapplied(t *testing.T) {
+	e := newEnv(t)
+	nft := &fakeNft{}
+	e.rec.Firewall = &firewall.Applier{Run: nft.run}
+	e.up(t)
+	e.sync(t)
+	if nft.applied != 1 {
+		t.Fatalf("applied %d times, want 1: the table matched", nft.applied)
+	}
+	nft.flushed = true // nft flush chain inet drawbridge forward
+	if res := e.sync(t); nft.applied != 2 || len(res.Changes) != 1 {
+		t.Fatalf("applied %d times, changes %q; want 2, and the drift reported", nft.applied, res.Changes)
+	}
+	e.sync(t)
+	if nft.applied != 2 {
+		t.Fatalf("applied %d times, want 2: the table matched again", nft.applied)
+	}
+	// A new process, such as the daemon after the tunnel unit loaded the table, has applied
+	// nothing of its own to compare with, so it applies the table once. That isn't drift, or
+	// every start of the daemon would log some.
+	e.rec.Firewall = &firewall.Applier{Run: nft.run}
+	if res := e.sync(t); nft.applied != 3 || len(res.Changes) != 0 {
+		t.Fatalf("applied %d times, changes %q; want 3, and nothing reported", nft.applied, res.Changes)
+	}
+	e.sync(t)
+	if nft.applied != 3 {
+		t.Fatalf("applied %d times, want 3: once for the new process", nft.applied)
 	}
 }
 

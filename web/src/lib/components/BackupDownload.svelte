@@ -4,8 +4,8 @@
 	// the file holds every secret the server has, and a logged-in browser alone shouldn't be able
 	// to carry them off. Restoring is not here: it replaces the password too, so only the root
 	// command line does it.
-	import { onMount } from 'svelte';
-	import { api } from '#lib/api.js';
+	import { onMount, tick } from 'svelte';
+	import { api, ApiError } from '#lib/api.js';
 	import { checkPassphrase, MIN_PASSPHRASE } from '#lib/backup.js';
 	import { saveBlob } from '#lib/download.js';
 	import { build } from '#lib/build.svelte.js';
@@ -14,9 +14,13 @@
 	import { docsUrl } from '#lib/version.js';
 	import Result from './Result.svelte';
 
-	let { username }: { username: string } = $props();
+	let { username, totpEnabled = false }: { username: string; totpEnabled?: boolean } = $props();
 
+	let checkedTotp = $state<boolean>();
+	const needCode = $derived(checkedTotp ?? totpEnabled);
 	let password = $state('');
+	let code = $state('');
+	let codeInput = $state<HTMLInputElement>();
 	let passphrase = $state('');
 	let again = $state('');
 	let error = $state('');
@@ -36,7 +40,14 @@
 			last = undefined;
 		}
 	}
-	onMount(loadLast);
+	onMount(async () => {
+		void loadLast();
+		try {
+			checkedTotp = (await api.me()).user.totp_enabled;
+		} catch {
+			// Fall back to the layout's totpEnabled prop.
+		}
+	});
 
 	async function make(e: SubmitEvent) {
 		e.preventDefault();
@@ -49,14 +60,22 @@
 		}
 		busy = true;
 		try {
-			const file = await api.downloadBackup(password, passphrase);
+			const file = await api.downloadBackup(password, passphrase, needCode ? code : undefined);
 			saveBlob(file.name, file.blob);
 			saved = { name: file.name, size: file.blob.size };
 			// Nothing secret stays in the page once the file is out.
-			password = passphrase = again = '';
+			password = code = passphrase = again = '';
 			await loadLast();
 		} catch (err) {
 			error = errorMessage(err);
+			if (needCode) code = '';
+			// 2FA was turned on after this page was opened: the server asks for the code, and the
+			// password stays, so only the code is left to type.
+			if (err instanceof ApiError && err.code === 'totp_required' && !needCode) {
+				checkedTotp = true;
+				await tick();
+				codeInput?.focus();
+			}
 		} finally {
 			busy = false;
 		}
@@ -106,6 +125,22 @@
 			/>
 			<p class="hint">Again, because the file holds every secret this server has.</p>
 		</div>
+		{#if needCode}
+			<div>
+				<label class="label" for="backup-code">Code</label>
+				<input
+					class="input mono"
+					id="backup-code"
+					autocomplete="one-time-code"
+					autocapitalize="characters"
+					spellcheck="false"
+					required
+					bind:value={code}
+					bind:this={codeInput}
+				/>
+				<p class="hint">From your app, or an unused recovery code.</p>
+			</div>
+		{/if}
 		<div>
 			<label class="label" for="backup-passphrase">Passphrase for the file</label>
 			<input

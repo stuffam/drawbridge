@@ -273,6 +273,10 @@ func (e *env) firewallTable() Check {
 		c.Status = Fail
 		c.Detail = "Drawbridge's nftables table isn't loaded, so VPN clients aren't NATed and the admin UI isn't restricted to the LAN and the VPN."
 		c.Hint = "The daemon reloads it within 30 seconds. If it doesn't, journalctl -u drawbridge says why."
+	case e.in.FirewallDiffers:
+		c.Status = Warn
+		c.Detail = "Drawbridge's nftables table is loaded, but isn't the one the daemon applied for the current settings: something else changed it, or the settings changed a moment ago."
+		c.Hint = "The daemon applies it again within 30 seconds. If this stays, journalctl -u drawbridge says why."
 	default:
 		c.Status, c.Detail = Pass, "The table is loaded."
 	}

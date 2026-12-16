@@ -568,6 +568,11 @@ func TestEndToEnd(t *testing.T) {
 	}
 
 	srv.startDaemon()
+	// The daemon loads the tunnel unit's table again, to have its own to compare with, and that
+	// isn't drift: a start that logged some would be a false alarm on every boot.
+	if events := srv.cli("events"); strings.Contains(events, "drift_corrected") {
+		t.Fatalf("the daemon's start was logged as drift:\n%s", events)
+	}
 	settings := srv.cli("server", "set", "--endpoint", srvAddr4)
 	if !strings.Contains(settings, "Endpoint:           "+srvAddr4+":51820") {
 		t.Fatalf("server set:\n%s", settings)
@@ -676,6 +681,69 @@ func TestEndToEnd(t *testing.T) {
 			}
 			return nil
 		})
+		nft := func(args ...string) string {
+			return run(t, "ip", append([]string{"netns", "exec", tp.srv, "nft"}, args...)...)
+		}
+		// The table's handles change only when it's loaded again, so a table the daemon leaves
+		// alone keeps them: a drift check that took an unchanged table for a changed one would
+		// load it again every second.
+		withHandles := nft("-a", "list", "table", "inet", "drawbridge")
+		time.Sleep(3 * time.Second) // three drift checks
+		if again := nft("-a", "list", "table", "inet", "drawbridge"); again != withHandles {
+			t.Fatalf("the daemon loaded an unchanged table again:\nbefore:\n%s\nafter:\n%s", withHandles, again)
+		}
+
+		// None of these changes the revision in the table's comment, and each opens a hole: the
+		// daemon has to see it in the table itself, and load the table again.
+		want := nft("list", "table", "inet", "drawbridge")
+		handle := func(chain, rule string) string {
+			for line := range strings.SplitSeq(nft("-a", "list", "chain", "inet", "drawbridge", chain), "\n") {
+				if strings.Contains(line, rule) {
+					if _, h, ok := strings.Cut(line, "# handle "); ok {
+						return strings.TrimSpace(h)
+					}
+				}
+			}
+			t.Fatalf("no rule %q in chain %s", rule, chain)
+			return ""
+		}
+		replace := func(chain, rule string, with ...string) {
+			nft(append([]string{"replace", "rule", "inet", "drawbridge", chain, "handle", handle(chain, rule)}, with...)...)
+		}
+		for _, c := range []struct {
+			name   string
+			change func()
+		}{
+			{"made dormant", func() { nft("add", "table", "inet", "drawbridge", "{ flags dormant; }") }},
+			{"the loopback accept on the uplink", func() { replace("input", `iif "lo" accept`, "iif", "srv0", "accept") }},
+			{"client isolation narrowed", func() {
+				replace("forward", `iifname "wg0" oifname "wg0" drop`, "iifname", "wg0", "oifname", "wg0", "ip", "saddr", "192.0.2.1", "drop")
+			}},
+			{"the IPv4 admin drop narrowed", func() {
+				replace("input", "@admin_allowed4 drop", "tcp", "dport", "51821", "ip", "saddr", "!=", "@admin_allowed4",
+					"ip", "saddr", "192.0.2.1", "drop")
+			}},
+			{"the MSS clamp set to 500", func() {
+				replace("mss_clamp", `oifname "wg0"`, "oifname", "wg0", "tcp", "flags", "syn", "tcp", "option", "maxseg", "size", "set", "500")
+			}},
+			{"the forward chain flushed", func() { nft("flush", "chain", "inet", "drawbridge", "forward") }},
+			{"the IPv4 allowlist flushed", func() { nft("flush", "set", "inet", "drawbridge", "admin_allowed4") }},
+			{"the IPv4 allowlist widened", func() { nft("add", "element", "inet", "drawbridge", "admin_allowed4", "{ 203.0.113.7 }") }},
+		} {
+			// The daemon may undo a change before it's listed, so what shows it happened is that the
+			// table was loaded again: the table's own handle is new.
+			loaded := nft("-a", "list", "table", "inet", "drawbridge")
+			c.change()
+			eventually(t, 10*time.Second, "the daemon to undo "+c.name, func() error {
+				if got := nft("list", "table", "inet", "drawbridge"); got != want {
+					return fmt.Errorf("the table is still changed:\n%s", got)
+				}
+				if nft("-a", "list", "table", "inet", "drawbridge") == loaded {
+					return errors.New("the table wasn't loaded again")
+				}
+				return nil
+			})
+		}
 		wantSource(t, cl, web4, srvAddr4)
 	})
 

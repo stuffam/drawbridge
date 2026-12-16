@@ -110,6 +110,25 @@ test('turn on 2FA, log in with a code, make new recovery codes, and turn it off'
 	await page.getByRole('button', { name: 'Log In' }).click();
 	await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
 
+	// Downloading a backup on System asks for a code while 2FA is on.
+	await page.goto('/system');
+	const backup = page.getByRole('region', { name: 'Backup', exact: true });
+	await expect(backup.getByLabel('Code', { exact: true })).toBeVisible();
+	await backup.getByLabel('Your password', { exact: true }).fill(admin.password);
+	await backup.getByLabel('Code', { exact: true }).fill('000000');
+	await backup
+		.getByLabel('Passphrase for the file', { exact: true })
+		.fill('a long enough passphrase');
+	await backup.getByLabel('Passphrase again', { exact: true }).fill('a long enough passphrase');
+	await backup.getByRole('button', { name: 'Download Backup' }).click();
+	await expect(backup.getByRole('alert')).toContainText('wrong');
+	await expect(backup.getByLabel('Code', { exact: true })).toHaveValue('');
+	await backup.getByLabel('Code', { exact: true }).fill(fresh[2]);
+	const downloaded = page.waitForEvent('download');
+	await backup.getByRole('button', { name: 'Download Backup' }).click();
+	await downloaded;
+	await expect(backup.getByLabel('Code', { exact: true })).toHaveValue('');
+
 	// Turning it off takes the password and a code, and the log says all of it.
 	await page.goto('/account');
 	await box.getByRole('button', { name: 'Turn Off…' }).click();
@@ -136,6 +155,49 @@ test('turn on 2FA, log in with a code, make new recovery codes, and turn it off'
 	}
 	// What the log may say about the second factor is that it happened, never what it was.
 	for (const secretText of [secret, ...codes, ...fresh]) expect(events).not.toContain(secretText);
+	expect(problems).toEqual([]);
+});
+
+test('a System page opened before 2FA was turned on asks for the code when the backup needs it', async ({
+	page
+}) => {
+	const problems = watchConsole(page);
+	await login(page);
+	await page.goto('/system');
+	const backup = page.getByRole('region', { name: 'Backup', exact: true });
+	await expect(backup.getByLabel('Your password', { exact: true })).toBeVisible();
+	await expect(backup.getByLabel('Code', { exact: true })).toHaveCount(0);
+
+	// 2FA goes on in another tab, and this page isn't loaded again.
+	const other = await page.context().newPage();
+	const { codes } = await turnOn(other);
+
+	await backup.getByLabel('Your password', { exact: true }).fill(admin.password);
+	await backup
+		.getByLabel('Passphrase for the file', { exact: true })
+		.fill('a long enough passphrase');
+	await backup.getByLabel('Passphrase again', { exact: true }).fill('a long enough passphrase');
+	await backup.getByRole('button', { name: 'Download Backup' }).click();
+	// The server asks for the code, and the page shows the field for it with the password kept.
+	await expect(backup.getByRole('alert')).toContainText(
+		'enter the code from your authenticator app'
+	);
+	await expect(backup.getByLabel('Code', { exact: true })).toBeFocused();
+	await expect(backup.getByLabel('Your password', { exact: true })).toHaveValue(admin.password);
+	await backup.getByLabel('Code', { exact: true }).fill(codes[0]);
+	const downloaded = page.waitForEvent('download');
+	await backup.getByRole('button', { name: 'Download Backup' }).click();
+	await downloaded;
+
+	// Leave 2FA off for the tests after this one.
+	await other.goto('/account');
+	const box = section(other);
+	await box.getByRole('button', { name: 'Turn Off…' }).click();
+	await box.getByLabel('Your password').fill(admin.password);
+	await box.getByLabel('Code', { exact: true }).fill(codes[1]);
+	await box.getByRole('button', { name: 'Turn Off', exact: true }).click();
+	await expect(box).toContainText('Two-factor authentication is off');
+	await other.close();
 	expect(problems).toEqual([]);
 });
 

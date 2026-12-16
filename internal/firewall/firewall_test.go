@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -91,21 +93,75 @@ type call struct {
 	args  []string
 }
 
-func recorder(out []byte, err error) (*Applier, *[]call) {
-	var calls []call
-	return &Applier{Run: func(_ context.Context, stdin string, args ...string) ([]byte, error) {
-		calls = append(calls, call{stdin, args})
-		return out, err
-	}}, &calls
+// kernel is a fake nft that holds the table. Loading a ruleset puts there the real listing in
+// testdata/listing.json (what nft 1.1.3 printed for testdata/ruleset.nft), with its handles
+// numbered anew, as the kernel numbers them each time the table is loaded. A test edits listing
+// to change the table behind the Applier's back.
+type kernel struct {
+	t        *testing.T
+	real     string
+	listing  string // "" when there's no table
+	loads    int
+	calls    []call
+	applyOut []byte
+	applyErr error
+	listOut  []byte
+	listErr  error
+}
+
+func newKernel(t *testing.T) *kernel {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "listing.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &kernel{t: t, real: string(b)}
+}
+
+var handle = regexp.MustCompile(`"handle": (\d+)`)
+
+// loaded returns the real listing as the kernel would print it after its n-th load.
+func (k *kernel) loaded(n int) string {
+	return handle.ReplaceAllStringFunc(k.real, func(m string) string {
+		h, _ := strconv.Atoi(strings.TrimPrefix(m, `"handle": `))
+		return `"handle": ` + strconv.Itoa(h+100*n)
+	})
+}
+
+func (k *kernel) run(_ context.Context, stdin string, args ...string) ([]byte, error) {
+	k.calls = append(k.calls, call{stdin, args})
+	switch strings.Join(args, " ") {
+	case "-f -":
+		if k.applyErr != nil {
+			return k.applyOut, k.applyErr
+		}
+		k.loads++
+		k.listing = k.loaded(k.loads)
+		if stdin == replacePrefix {
+			k.listing = ""
+		}
+		return nil, nil
+	case "-j list table inet drawbridge":
+		if k.listErr != nil {
+			return k.listOut, k.listErr
+		}
+		if k.listing == "" {
+			return []byte("Error: No such file or directory\nlist table inet drawbridge"), errors.New("exit status 1")
+		}
+		return []byte(k.listing), nil
+	}
+	k.t.Errorf("unexpected nft %v", args)
+	return nil, errors.New("unexpected")
 }
 
 func TestApplyReplacesTableAtomically(t *testing.T) {
-	a, calls := recorder(nil, nil)
+	k := newKernel(t)
+	a := &Applier{Run: k.run}
 	rs := Render(rules)
 	if err := a.Apply(context.Background(), rs); err != nil {
 		t.Fatal(err)
 	}
-	c := (*calls)[0]
+	c := k.calls[0]
 	if strings.Join(c.args, " ") != "-f -" {
 		t.Fatalf("args %v", c.args)
 	}
@@ -115,10 +171,14 @@ func TestApplyReplacesTableAtomically(t *testing.T) {
 	if !strings.HasSuffix(c.stdin, rs.Text) {
 		t.Fatal("the transaction doesn't end with the ruleset")
 	}
+	// It lists the table back, for the drift check to compare with.
+	if len(k.calls) != 2 || strings.Join(k.calls[1].args, " ") != "-j list table inet drawbridge" {
+		t.Fatalf("calls after the load: %v", k.calls[1:])
+	}
 }
 
 func TestApplySavesACopy(t *testing.T) {
-	a, _ := recorder(nil, nil)
+	a := &Applier{Run: newKernel(t).run}
 	a.SavePath = filepath.Join(t.TempDir(), "nftables.conf")
 	rs := Render(rules)
 	if err := a.Apply(context.Background(), rs); err != nil {
@@ -134,32 +194,137 @@ func TestApplySavesACopy(t *testing.T) {
 }
 
 func TestApplyReportsNftOutput(t *testing.T) {
-	a, _ := recorder([]byte("Error: syntax error"), errors.New("exit status 1"))
+	k := newKernel(t)
+	k.applyOut, k.applyErr = []byte("Error: syntax error"), errors.New("exit status 1")
+	a := &Applier{Run: k.run}
 	err := a.Apply(context.Background(), Render(rules))
 	if err == nil || !strings.Contains(err.Error(), "syntax error") {
 		t.Fatalf("err %v, want nft's message", err)
 	}
 }
 
-func TestRevision(t *testing.T) {
-	listing := `{"nftables": [{"metainfo": {"version": "1.0.9"}}, {"table": {"family": "inet", "name": "drawbridge", "handle": 3, "comment": "drawbridge rev 0123456789ab"}}, {"chain": {"name": "forward"}}]}`
-	a, calls := recorder([]byte(listing), nil)
-	rev, ok, err := a.Revision(context.Background())
-	if err != nil || !ok || rev != "0123456789ab" {
-		t.Fatalf("got %q, %v, %v", rev, ok, err)
-	}
-	if strings.Join((*calls)[0].args, " ") != "-j list table inet drawbridge" {
-		t.Fatalf("args %v", (*calls)[0].args)
-	}
-
-	missing, _ := recorder([]byte("Error: No such file or directory\nlist table inet drawbridge"), errors.New("exit status 1"))
-	if _, ok, err := missing.Revision(context.Background()); ok || err != nil {
-		t.Fatalf("missing table: ok %v, err %v", ok, err)
+// The drift check compares the whole table, so every change something else makes to it is seen,
+// although none of them changes the revision in the table's comment.
+func TestCheck(t *testing.T) {
+	ctx := context.Background()
+	rs := Render(rules)
+	k := newKernel(t)
+	a := &Applier{Run: k.run}
+	want := func(what string, rs Ruleset, want TableState) {
+		t.Helper()
+		if got, err := a.Check(ctx, rs); err != nil || got != want {
+			t.Errorf("%s: Check = %v, %v; want %v", what, got, err, want)
+		}
 	}
 
-	broken, _ := recorder([]byte("Error: Operation not permitted"), errors.New("exit status 1"))
-	if _, _, err := broken.Revision(context.Background()); err == nil {
+	want("no table", rs, TableMissing)
+	// The tunnel unit's table, or this process's before it restarted, isn't taken on trust.
+	k.listing = k.loaded(1)
+	want("a table this Applier didn't load", rs, TableUnchecked)
+
+	if err := a.Apply(ctx, rs); err != nil {
+		t.Fatal(err)
+	}
+	want("the table just applied", rs, TableMatches)
+	k.listing = k.loaded(7)
+	want("the same table loaded again elsewhere, with new handles", rs, TableMatches)
+	other := rules
+	other.ClientIsolation = false
+	want("the table for other settings", Render(other), TableDiffers)
+
+	forwardRule := regexp.MustCompile(`\{"rule": \{"family": "inet", "table": "drawbridge", "chain": "forward", [^\]]*\]\}\}, `)
+	changes := []struct {
+		name   string
+		change func(string) string
+	}{
+		{"the table made dormant", replace(`"comment": "drawbridge rev`, `"flags": ["dormant"], "comment": "drawbridge rev`)},
+		{"the loopback accept on another interface", replace(`"right": "lo"`, `"right": "eth0"`)},
+		{"client isolation narrowed to one source", replace(`"right": "wg0"}}, {"drop": null}`,
+			`"right": "wg0"}}, {"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "saddr"}}, "right": "192.0.2.1"}}, {"drop": null}`)},
+		{"the IPv4 admin drop narrowed to one source", replace(`"right": "@admin_allowed4"}}, {"drop": null}`,
+			`"right": "@admin_allowed4"}}, {"match": {"op": "==", "left": {"payload": {"protocol": "ip", "field": "saddr"}}, "right": "192.0.2.1"}}, {"drop": null}`)},
+		{"the MSS clamp set to 500", replace(`"value": {"rt": {"key": "mtu"}}`, `"value": 500`)},
+		{"a chain's priority", replace(`"prio": -150`, `"prio": 0`)},
+		{"the admin allowlist opened to everyone", replace(`{"prefix": {"addr": "10.8.0.0", "len": 24}}, {"prefix": {"addr": "127.0.0.0"`,
+			`{"prefix": {"addr": "0.0.0.0", "len": 0}}, {"prefix": {"addr": "127.0.0.0"`)},
+		{"the forward chain flushed", func(s string) string { return forwardRule.ReplaceAllString(s, "") }},
+		{"a rule added", replace(`]}}]}`, `]}}, {"rule": {"family": "inet", "table": "drawbridge", "chain": "input", "handle": 999, "expr": [{"accept": null}]}}]}`)},
+	}
+	for _, c := range changes {
+		base := k.loaded(1)
+		changed := c.change(base)
+		if changed == base {
+			t.Fatalf("%s: the change didn't apply to the listing", c.name)
+		}
+		k.listing = changed
+		want(c.name, rs, TableDiffers)
+	}
+	k.listing = k.loaded(1)
+	want("the table as it was applied", rs, TableMatches)
+
+	if err := a.Remove(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want("removed", rs, TableMissing)
+	k.listing = k.loaded(9)
+	want("a table loaded elsewhere after a Remove", rs, TableUnchecked)
+}
+
+func replace(from, to string) func(string) string {
+	return func(s string) string { return strings.Replace(s, from, to, 1) }
+}
+
+func TestCheckErrors(t *testing.T) {
+	ctx := context.Background()
+	rs := Render(rules)
+
+	k := newKernel(t)
+	k.listOut, k.listErr = []byte("Error: Operation not permitted"), errors.New("exit status 1")
+	if _, err := (&Applier{Run: k.run}).Check(ctx, rs); err == nil {
 		t.Fatal("a permission error was reported as a missing table")
+	}
+
+	// A listing that isn't JSON (nft 1.0.9's, for a dormant table) is no table this Applier
+	// applied: unchecked before it has applied one, and changed after.
+	k = newKernel(t)
+	a := &Applier{Run: k.run}
+	k.listing = "{not json"
+	if got, err := a.Check(ctx, rs); err != nil || got != TableUnchecked {
+		t.Fatalf("Check of a listing that isn't JSON = %v, %v; want TableUnchecked", got, err)
+	}
+	if err := a.Apply(ctx, rs); err != nil {
+		t.Fatal(err)
+	}
+	k.listing = k.listing[:len(k.listing)/2]
+	if got, err := a.Check(ctx, rs); err != nil || got != TableDiffers {
+		t.Fatalf("Check of a listing cut off = %v, %v; want TableDiffers", got, err)
+	}
+
+	// Apply still says when the table it loaded doesn't list back as JSON.
+	k = newKernel(t)
+	garbled := func(ctx context.Context, stdin string, args ...string) ([]byte, error) {
+		out, err := k.run(ctx, stdin, args...)
+		if args[0] == "-j" {
+			return []byte("{not json"), nil
+		}
+		return out, err
+	}
+	if err := (&Applier{Run: garbled}).Apply(ctx, rs); err == nil ||
+		!strings.Contains(err.Error(), "parsing nft's JSON output") {
+		t.Fatalf("Apply = %v, want the listing's failure", err)
+	}
+
+	// A table that can't be listed back after a load leaves nothing to compare with: Apply says
+	// so, and the next check reapplies.
+	k = newKernel(t)
+	a = &Applier{Run: k.run}
+	k.listOut, k.listErr = []byte("Error: Operation not permitted"), errors.New("exit status 1")
+	if err := a.Apply(ctx, rs); err == nil || !strings.Contains(err.Error(), "listing it back") {
+		t.Fatalf("Apply = %v, want the listing's failure", err)
+	}
+	k.listErr = nil
+	if got, err := a.Check(ctx, rs); err != nil || got != TableUnchecked {
+		t.Fatalf("Check = %v, %v; want TableUnchecked", got, err)
 	}
 }
 
@@ -182,16 +347,21 @@ func TestRulesetLoads(t *testing.T) {
 func TestMemory(t *testing.T) {
 	ctx := context.Background()
 	var m Memory
-	if _, exists, _ := m.Revision(ctx); exists {
-		t.Fatal("a new Memory has a table")
-	}
 	rs := Render(rules)
+	if got, _ := m.Check(ctx, rs); got != TableMissing {
+		t.Fatalf("a new Memory: %v", got)
+	}
 	_ = m.Apply(ctx, rs)
-	if rev, exists, _ := m.Revision(ctx); !exists || rev != rs.Revision {
-		t.Fatalf("Revision = %q, %v", rev, exists)
+	if got, _ := m.Check(ctx, rs); got != TableMatches {
+		t.Fatalf("after Apply: %v", got)
+	}
+	other := rules
+	other.ClientIsolation = false
+	if got, _ := m.Check(ctx, Render(other)); got != TableDiffers {
+		t.Fatalf("another ruleset: %v", got)
 	}
 	_ = m.Remove(ctx)
-	if _, exists, _ := m.Revision(ctx); exists {
-		t.Fatal("Remove left the table")
+	if got, _ := m.Check(ctx, rs); got != TableMissing {
+		t.Fatalf("after Remove: %v", got)
 	}
 }

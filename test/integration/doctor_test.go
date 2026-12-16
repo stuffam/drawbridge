@@ -118,6 +118,21 @@ func TestDoctorFollowsTheKernel(t *testing.T) {
 	}
 	srv.sh(`nft delete table inet other`)
 
+	// A table something else changed (here, one more source for the admin UI) is loaded, but
+	// isn't the one the daemon applied. A daemon that checks for drift only hourly leaves it, so
+	// the doctor sees it; `drawbridge apply` puts it back.
+	srv.stopDaemon()
+	srv.startDaemonWith("--drift-interval", "1h")
+	srv.sh(`nft add element inet drawbridge admin_allowed4 '{ 203.0.113.7 }'`)
+	st, out, _ = srv.doctor()
+	if st["Drawbridge's firewall table"] != "WARN" || !strings.Contains(flatten(out), "isn't the one the daemon applied") {
+		t.Errorf("a changed table wasn't found:\n%s", out)
+	}
+	srv.cli("apply")
+	if st, out, _ := srv.doctor(); st["Drawbridge's firewall table"] != "PASS" {
+		t.Errorf("apply didn't put the table back:\n%s", out)
+	}
+
 	// Tunnel down: the daemon keeps running, and the doctor says the tunnel is stopped
 	// and how to start it. The firewall table goes with the tunnel, so that check has
 	// nothing to say.
