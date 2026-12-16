@@ -25,11 +25,7 @@ desktop.ini
 # __pycache__/ next to them.
 __pycache__/
 
-# Claude Code: .claude/settings.json is shared, and these two are one person's: the local overrides
-# and the worktrees it makes for a session.
+# Claude Code's files that are one person's: the local overrides and the worktrees it makes for a
+# session.
 /.claude/settings.local.json
 /.claude/worktrees/
-
-# graphify's knowledge graph, which `/graphify` builds on each machine (graph.json, the report, and
-# graph.html). Unanchored, because it writes to wherever it's run.
-graphify-out/
