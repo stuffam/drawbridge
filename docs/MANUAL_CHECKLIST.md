@@ -693,21 +693,22 @@ reference platform, and each item says what was seen.
   drawbridge events` lists it as `backup.created` by `root (cli)`, with the file's size and nothing
   secret. (The Logs page's wording wasn't looked at.)
 - `[UNVERIFIED]` **The web download:** on the System page, the Backup card with a wrong password
-  shows "the current password is wrong" and saves nothing, and with the right one your browser
-  saves `drawbridge-<time>.backup`. Do it through the reverse proxy you use for the UI too (a
-  proxy that buffers or limits the body could cut it), and once from the VPN. The card then says
-  when the last backup was made, and the event log has `Made a backup` from your account (via the
-  web) and `Failed to make a backup (wrong password)` for the wrong one, and neither the password
-  nor the passphrase. `sudo drawbridge backup restore` of the file you downloaded (with the
-  daemon stopped, as in the exit criterion below) works with its passphrase. Note how long the
-  click takes on the Pi, since it makes the snapshot and the encryption before the download
-  starts. Run so far (2026-10-05): one download with the right password, made through the
-  maintainer's reverse proxy from the home network. Its event is in the log from the maintainer's
-  web account (115,809 bytes, with no password or passphrase in it). The file arrived whole and
-  opens with its passphrase: `backup restore` into scratch paths as a normal user (`--db` and
-  `--secret-key` in a scratch directory, `--control` at no socket, `--owner none`) gave a database
-  that passes SQLite's integrity check, at schema 11, with every client and the host's own key. Not
-  yet run: the wrong password, the VPN, the click's time, and the card's last-backup line.
+  shows "the current password is wrong" and saves nothing, and with the right one your browser saves
+  `drawbridge-<time>.backup`. Do it through the reverse proxy you use for the UI too (a proxy that
+  buffers or limits the body could cut it), and once from the VPN. The card then says when the last
+  backup was made, and the event log has `Made a backup` from your account (via the web) and `Failed
+  to make a backup (wrong password or code)` for the wrong one, and neither the password nor the
+  passphrase. With two-factor authentication on, the card asks for a code as well, and refuses a
+  wrong one the same way. `sudo drawbridge backup restore` of the file you downloaded (with the
+  daemon stopped, as in the exit criterion below) works with its passphrase. Note how long the click
+  takes on the Pi, since it makes the snapshot and the encryption before the download starts. Run so
+  far (2026-10-05): one download with the right password, made through the maintainer's reverse
+  proxy from the home network. Its event is in the log from the maintainer's web account (115,809
+  bytes, with no password or passphrase in it). The file arrived whole and opens with its
+  passphrase: `backup restore` into scratch paths as a normal user (`--db` and `--secret-key` in a
+  scratch directory, `--control` at no socket, `--owner none`) gave a database that passes SQLite's
+  integrity check, at schema 11, with every client and the host's own key. Not yet run: the wrong
+  password, the VPN, the click's time, and the card's last-backup line.
 - `[UNVERIFIED]` The System page's Snapshots card lists the files in
   `/var/lib/drawbridge/backups/` with the right kind, time, and size, newest first, and has no way
   to download one. With `--snapshot-interval 0`, it says the nightly snapshot is off.

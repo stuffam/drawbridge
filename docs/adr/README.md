@@ -13,7 +13,7 @@ to "Accepted, amended". Either way, update docs/PLAN.md §3 and §16 in the same
 | [0003](0003-sqlite-datastore.md) | SQLite as the datastore (D3) | Accepted |
 | [0004](0004-database-source-of-truth.md) | The database is the source of truth (D4) | Accepted |
 | [0005](0005-netlink-not-wg-quick.md) | Drive WireGuard over netlink, not wg-quick (D5) | Accepted |
-| [0006](0006-nftables-own-table.md) | nftables with a table Drawbridge owns (D6) | Accepted |
+| [0006](0006-nftables-own-table.md) | nftables with a table Drawbridge owns (D6) | Accepted, amended |
 | [0007](0007-unprivileged-cap-net-admin.md) | Run unprivileged, with only CAP_NET_ADMIN (D7) | Accepted, amended |
 | [0008](0008-separate-tunnel-and-ui-units.md) | Separate systemd units for the tunnel and the UI (D8) | Accepted |
 | [0009](0009-server-sent-events.md) | Server-Sent Events for live updates (D9) | Accepted |

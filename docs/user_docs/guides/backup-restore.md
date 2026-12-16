@@ -38,7 +38,8 @@ because a passphrase mistyped once makes a backup nobody can open. Your browser 
 `drawbridge-YYYYMMDD-HHMMSS.backup`, and the card says when the last one was made, by either way.
 A wrong password or code counts against the same limit as a login, and is in the event log. The
 file is made in full before the download starts, so a failure is an error on the page, and never a
-file that stops partway.
+file that stops partway. The code is used up as soon as it's accepted, even if making the file then
+fails, so try again with the next code from your app rather than another recovery code.
 
 Restoring is only on the command line, on purpose: it replaces the database, your password
 included, so a web page that could do it would let a hijacked session take everything.
