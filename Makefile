@@ -132,13 +132,16 @@ package: $(BIN)/nfpm ## Build binaries and .deb packages from the already-embedd
 # which made SHA256SUMS list names the release didn't have (v0.1.0-rc.1).
 RELEASE := dist/release
 
+# The web app's SBOM is read from the lockfile, not node_modules: SvelteKit 3 writes its generated
+# config to node_modules/$app, which npm sbom takes for a package and refuses ($app isn't a valid
+# name). The lockfile also lists the optional packages for other platforms that npm didn't install.
 .PHONY: sbom
 sbom: deb $(BIN)/cyclonedx-gomod $(WEB_DEPS) ## Write an SBOM for each package's binary and one for the web app, beside the packages in dist/.
 	@for arch in $(ARCHES); do \
 		$(BIN)/cyclonedx-gomod bin -json -noserial -notimestamp -version v$(VERSION) \
 			-output dist/drawbridge_$(VERSION)_$$arch.sbom.json dist/linux-$$arch/drawbridge || exit 1; \
 	done
-	cd web && $(NPM) sbom --sbom-format cyclonedx > ../dist/drawbridge-web_$(VERSION).sbom.json
+	cd web && $(NPM) sbom --sbom-format cyclonedx --package-lock-only > ../dist/drawbridge-web_$(VERSION).sbom.json
 
 .PHONY: release-files
 release-files: sbom ## Gather what a release holds into dist/release/, with its SHA256SUMS, and check it.

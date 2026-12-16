@@ -737,6 +737,10 @@ vulnerability database as of 2026-10-01):
   documentation; not observed here), and CI's "Vulnerabilities (Go)" job fails on it, so a
   vulnerability newly disclosed in a dependency can fail a change that didn't cause it: update what
   the finding names.
+- govulncheck judges the standard library by the Go that runs it, so a finding there fails CI until
+  CI's Go has the fix (2026-12-16, GO-2026-7052: x/net v0.62.0 and Go 1.27.4, fixed in v0.64.0 and
+  1.27.5). `GO_VERSION: "1.27.x"` alone gave every job the runner's cached 1.27.4 that day, so each
+  `setup-go` step in `ci.yml` and `release.yml` sets `check-latest: true`.
 - nfpm writes an alternative through to the control file: `recommends: systemd-timesyncd |
   time-daemon` gives `Recommends: wireguard-tools, systemd-timesyncd | time-daemon`. The package's
   fields are `Depends: nftables` and those recommendations, and `scripts/release-verify.sh` checks
@@ -759,6 +763,12 @@ building twice with every source file's modification time changed between the bu
   (21 here) and the main module at the `-version` given.
 - `npm sbom --sbom-format cyclonedx` fails with `EINVALIDPURLTYPE` when `package.json` has no
   `version`, which is why `web/package.json` has one (`0.0.0`, which nothing else reads).
+- Since SvelteKit 3 (2026-12-16, npm 11), `npm sbom` fails with `EINVALIDPACKAGENAME` after a web
+  build: SvelteKit writes its generated config to `node_modules/$app`, which npm lists as an
+  extraneous package named `$app`. `make sbom` passes `--package-lock-only`, which reads the
+  lockfile. That SBOM had every package the `node_modules` one had, and 37 more: the optional
+  packages for other platforms (rolldown's prebuilt bindings) that npm didn't install. The release
+  dry run, which runs only when `release.yml` changes, found it.
 - GitHub (checked against a repository with releases, and this one, with none): `/releases/latest`
   redirects to `/releases/tag/<tag>`, or to `/releases` when there's no release, and
   `/releases/download/<tag>/<file>` resolves to the file. A draft release's files need a login, so
