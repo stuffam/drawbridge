@@ -777,6 +777,12 @@ building twice with every source file's modification time changed between the bu
   (21 here) and the main module at the `-version` given.
 - `npm sbom --sbom-format cyclonedx` fails with `EINVALIDPURLTYPE` when `package.json` has no
   `version`, which is why `web/package.json` has one (`0.0.0`, which nothing else reads).
+- Since SvelteKit 3 (2026-12-16, npm 11), `npm sbom` fails with `EINVALIDPACKAGENAME` after a web
+  build: SvelteKit writes its generated config to `node_modules/$app`, which npm lists as an
+  extraneous package named `$app`. `make sbom` passes `--package-lock-only`, which reads the
+  lockfile. That SBOM had every package the `node_modules` one had, and 37 more: the optional
+  packages for other platforms (rolldown's prebuilt bindings) that npm didn't install. The release
+  dry run, which runs only when `release.yml` changes, found it.
 - GitHub (checked against a repository with releases, and this one, with none): `/releases/latest`
   redirects to `/releases/tag/<tag>`, or to `/releases` when there's no release, and
   `/releases/download/<tag>/<file>` resolves to the file. A draft release's files need a login, so
