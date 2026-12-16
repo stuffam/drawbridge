@@ -11,7 +11,10 @@ export class ApiError extends Error {
 		message: string,
 		/** Seconds to wait before retrying, for a 429. */
 		readonly retryAfter?: number,
-		/** Set when the status alone doesn't say what went wrong: "totp_required" for a login that needs a code. */
+		/**
+		 * Set when the status alone doesn't say what went wrong: "totp_required" when the password
+		 * was right and a code is needed too (a login, or a backup sent without one).
+		 */
 		readonly code?: string
 	) {
 		super(message);

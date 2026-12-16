@@ -480,7 +480,7 @@
             "description": "Off."
           },
           "400": {
-            "description": "The password or the code is wrong.",
+            "description": "The password or the code is wrong, or the password is right and no code was sent (the error's code is totp_required, and nothing is counted).",
             "content": {
               "application/json": {
                 "schema": {
@@ -545,7 +545,7 @@
             }
           },
           "400": {
-            "description": "The password or the code is wrong.",
+            "description": "The password or the code is wrong, or the password is right and no code was sent (the error's code is totp_required, and nothing is counted).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2119,7 +2119,7 @@
     "/api/system/backup": {
       "post": {
         "summary": "Download a backup",
-        "description": "Makes an encrypted backup of the database and the secret key, and sends it as an attachment named `drawbridge-<time>.backup`. The file holds every secret the server has, so it takes the account's password again even in a logged-in session — and a code when two-factor authentication is on (wrong attempts count against the login limits, 429) — and the passphrase that encrypts it: at least 12 characters, and the only thing that protects the file. Neither is kept or logged. The whole file is made before any of it is sent, so a failure is an error response and never a download that stops partway. Recorded as a `backup.created` event with the account's name. Restoring one isn't in the API: it replaces the database, including the password, so only `drawbridge backup restore`, run as root with the daemon stopped, does it (https://stuffam.github.io/drawbridge/latest/guides/backup-restore/). Not available to an API token.",
+        "description": "Makes an encrypted backup of the database and the secret key, and sends it as an attachment named `drawbridge-<time>.backup`. The file holds every secret the server has, so it takes the account's password again even in a logged-in session — and a code when two-factor authentication is on (wrong attempts count against the login limits, 429; a right password with no code is a 400 with the code totp_required, and counts for nothing) — and the passphrase that encrypts it: at least 12 characters, and the only thing that protects the file. Neither is kept or logged. The whole file is made before any of it is sent, so a failure is an error response and never a download that stops partway. Recorded as a `backup.created` event with the account's name. Restoring one isn't in the API: it replaces the database, including the password, so only `drawbridge backup restore`, run as root with the daemon stopped, does it (https://stuffam.github.io/drawbridge/latest/guides/backup-restore/). Not available to an API token.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/NotLoggedIn"
@@ -2364,7 +2364,7 @@
             "enum": [
               "totp_required"
             ],
-            "description": "Present when a client has to tell the error from others of its status: totp_required is a login whose password was right and whose account needs a code too (401)."
+            "description": "Present when a client has to tell the error from others of its status: totp_required is a login whose password was right and whose account needs a code too (401), or a backup or a change to two-factor authentication whose password was right and that sent no code (400)."
           }
         }
       },

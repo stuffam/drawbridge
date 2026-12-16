@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stuffam/drawbridge/internal/auth"
 	"github.com/stuffam/drawbridge/internal/backup"
 	"github.com/stuffam/drawbridge/internal/keys"
 	"github.com/stuffam/drawbridge/internal/model"
@@ -233,11 +234,29 @@ func TestCreateBackupForRequiresTOTPWhenEnabled(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
 
-	for _, bad := range []string{"", e.wrongCode()} {
-		b, err := e.s.CreateBackupFor(e.ctx, e.user(t), e.password, bad, backupPassphrase)
-		if !errors.Is(err, ErrBadCode) || !model.IsInvalid(err) || b != nil {
-			t.Fatalf("code %q: err = %v, backup %v", bad, err, b)
+	// A right password with no code asks for the code, as a login does: it isn't a wrong code, so
+	// it costs nothing and records nothing. A System page opened before 2FA was turned on sends
+	// none, and an admin there may try again and again before the page shows the field.
+	before := kinds(t, e.s)
+	for range 10 {
+		b, err := e.s.CreateBackupFor(e.ctx, e.user(t), e.password, " ", backupPassphrase)
+		if !errors.Is(err, ErrTOTPRequired) || !model.IsInvalid(err) || b != nil {
+			t.Fatalf("no code: err = %v, backup %v", err, b)
 		}
+	}
+	if wait := e.s.Limiter.Wait(sourceKey(e.ctx), auth.AccountKey(e.user(t).ID)); wait != 0 {
+		t.Fatalf("no code counted against the limits: wait %v", wait)
+	}
+	if got := kinds(t, e.s); !slices.Equal(got, before) {
+		t.Errorf("no code recorded events: %v -> %v", before, got)
+	}
+	// It is no way around the password, which is checked first.
+	if _, err := e.s.CreateBackupFor(e.ctx, e.user(t), "wrong password", "", backupPassphrase); !errors.Is(err, ErrWrongPassword) {
+		t.Fatalf("a wrong password with no code: %v", err)
+	}
+	if b, err := e.s.CreateBackupFor(e.ctx, e.user(t), e.password, e.wrongCode(), backupPassphrase); !errors.Is(err, ErrBadCode) ||
+		!model.IsInvalid(err) || b != nil {
+		t.Fatalf("a wrong code: err = %v, backup %v", err, b)
 	}
 	if b, err := e.s.CreateBackupFor(e.ctx, e.user(t), "wrong password", e.code(), backupPassphrase); !errors.Is(err, ErrWrongPassword) || !model.IsInvalid(err) || b != nil {
 		t.Fatalf("wrong password with valid code: err = %v, backup %v", err, b)

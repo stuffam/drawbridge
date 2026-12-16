@@ -204,7 +204,7 @@ const eventTypes: { kind: string; category: DrawbridgeEvent['category']; label: 
 	{
 		kind: 'auth.backup_failed',
 		category: 'admin',
-		label: 'Failed to make a backup (wrong password)'
+		label: 'Failed to make a backup (wrong password or code)'
 	},
 	{
 		kind: 'auth.certificate_failed',

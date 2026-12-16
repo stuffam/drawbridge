@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 
 	"github.com/stuffam/drawbridge/internal/auth"
 	"github.com/stuffam/drawbridge/internal/model"
@@ -157,6 +158,11 @@ func (s *Service) DisableTOTPFor(ctx context.Context, username string) (u store.
 // second factor or an operation that exports secrets. Both count against the login limits when
 // wrong, and the failures are forgiven only when both are right: forgiving them after the password
 // alone would let a session that has the password try codes without limit.
+//
+// A right password with no code is a request for the code, as it is in a login, and not a wrong
+// code: it counts for nothing and forgives nothing, and the error (ErrTOTPRequired, as invalid
+// input so it's a 400 and not the 401 of a lapsed session) carries the code "totp_required". A
+// page opened before 2FA was turned on has no field for the code, and learns from it to show one.
 func (s *Service) confirmFactors(ctx context.Context, u store.User, password, code, failed string) error {
 	keys := []string{sourceKey(ctx), auth.AccountKey(u.ID)}
 	if wait := s.Limiter.Wait(keys...); wait > 0 {
@@ -164,6 +170,9 @@ func (s *Service) confirmFactors(ctx context.Context, u store.User, password, co
 	}
 	if err := s.checkPassword(ctx, u, password, failed, keys); err != nil {
 		return err
+	}
+	if strings.TrimSpace(code) == "" {
+		return &model.InvalidError{Err: ErrTOTPRequired}
 	}
 	recovery, left, err := s.useSecondFactor(ctx, u, code)
 	if errors.Is(err, ErrBadCode) {

@@ -158,6 +158,49 @@ test('turn on 2FA, log in with a code, make new recovery codes, and turn it off'
 	expect(problems).toEqual([]);
 });
 
+test('a System page opened before 2FA was turned on asks for the code when the backup needs it', async ({
+	page
+}) => {
+	const problems = watchConsole(page);
+	await login(page);
+	await page.goto('/system');
+	const backup = page.getByRole('region', { name: 'Backup', exact: true });
+	await expect(backup.getByLabel('Your password', { exact: true })).toBeVisible();
+	await expect(backup.getByLabel('Code', { exact: true })).toHaveCount(0);
+
+	// 2FA goes on in another tab, and this page isn't loaded again.
+	const other = await page.context().newPage();
+	const { codes } = await turnOn(other);
+
+	await backup.getByLabel('Your password', { exact: true }).fill(admin.password);
+	await backup
+		.getByLabel('Passphrase for the file', { exact: true })
+		.fill('a long enough passphrase');
+	await backup.getByLabel('Passphrase again', { exact: true }).fill('a long enough passphrase');
+	await backup.getByRole('button', { name: 'Download Backup' }).click();
+	// The server asks for the code, and the page shows the field for it with the password kept.
+	await expect(backup.getByRole('alert')).toContainText(
+		'enter the code from your authenticator app'
+	);
+	await expect(backup.getByLabel('Code', { exact: true })).toBeFocused();
+	await expect(backup.getByLabel('Your password', { exact: true })).toHaveValue(admin.password);
+	await backup.getByLabel('Code', { exact: true }).fill(codes[0]);
+	const downloaded = page.waitForEvent('download');
+	await backup.getByRole('button', { name: 'Download Backup' }).click();
+	await downloaded;
+
+	// Leave 2FA off for the tests after this one.
+	await other.goto('/account');
+	const box = section(other);
+	await box.getByRole('button', { name: 'Turn Off…' }).click();
+	await box.getByLabel('Your password').fill(admin.password);
+	await box.getByLabel('Code', { exact: true }).fill(codes[1]);
+	await box.getByRole('button', { name: 'Turn Off', exact: true }).click();
+	await expect(box).toContainText('Two-factor authentication is off');
+	await other.close();
+	expect(problems).toEqual([]);
+});
+
 test('an admin who lost the app and the codes gets back in from the command line', async ({
 	page,
 	browser,

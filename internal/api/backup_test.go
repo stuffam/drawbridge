@@ -195,17 +195,23 @@ func TestBackupDownloadWithTOTP(t *testing.T) {
 		wrongCode = strings.Repeat(strconv.Itoa(n%10), 6)
 	}
 
-	// Without a code or with a wrong code: 400 (never 401, which would log out the browser).
-	for _, code := range []string{"", wrongCode} {
-		r := b.expect(http.StatusBadRequest, "POST", "/api/system/backup",
-			views.BackupDownloadRequest{Password: password, Code: code, Passphrase: apiPassphrase})
-		if !strings.Contains(r.errorText(), "wrong") {
-			t.Errorf("code %q: error %q, want wrong code message", code, r.errorText())
-		}
+	// Without a code: a 400 (never a 401, which would log the browser out) whose code tells a page
+	// opened before 2FA was turned on to show the field for one.
+	var noCode views.Error
+	b.expect(http.StatusBadRequest, "POST", "/api/system/backup",
+		views.BackupDownloadRequest{Password: password, Passphrase: apiPassphrase}).decode(t, &noCode)
+	if noCode.Code != "totp_required" {
+		t.Errorf("no code: %+v, want the code totp_required", noCode)
+	}
+	// With a wrong code: a 400 that says so.
+	r := b.expect(http.StatusBadRequest, "POST", "/api/system/backup",
+		views.BackupDownloadRequest{Password: password, Code: wrongCode, Passphrase: apiPassphrase})
+	if !strings.Contains(r.errorText(), "wrong") {
+		t.Errorf("a wrong code: error %q, want the wrong code message", r.errorText())
 	}
 
 	// With the next step's valid code: 200 and a valid encrypted backup.
-	r := b.expect(http.StatusOK, "POST", "/api/system/backup", views.BackupDownloadRequest{
+	r = b.expect(http.StatusOK, "POST", "/api/system/backup", views.BackupDownloadRequest{
 		Password:   password,
 		Code:       auth.TOTPCode(secret, step+1),
 		Passphrase: apiPassphrase,

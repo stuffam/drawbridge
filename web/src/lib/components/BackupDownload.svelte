@@ -4,8 +4,8 @@
 	// the file holds every secret the server has, and a logged-in browser alone shouldn't be able
 	// to carry them off. Restoring is not here: it replaces the password too, so only the root
 	// command line does it.
-	import { onMount } from 'svelte';
-	import { api } from '#lib/api.js';
+	import { onMount, tick } from 'svelte';
+	import { api, ApiError } from '#lib/api.js';
 	import { checkPassphrase, MIN_PASSPHRASE } from '#lib/backup.js';
 	import { saveBlob } from '#lib/download.js';
 	import { build } from '#lib/build.svelte.js';
@@ -20,6 +20,7 @@
 	const needCode = $derived(checkedTotp ?? totpEnabled);
 	let password = $state('');
 	let code = $state('');
+	let codeInput = $state<HTMLInputElement>();
 	let passphrase = $state('');
 	let again = $state('');
 	let error = $state('');
@@ -68,6 +69,13 @@
 		} catch (err) {
 			error = errorMessage(err);
 			if (needCode) code = '';
+			// 2FA was turned on after this page was opened: the server asks for the code, and the
+			// password stays, so only the code is left to type.
+			if (err instanceof ApiError && err.code === 'totp_required' && !needCode) {
+				checkedTotp = true;
+				await tick();
+				codeInput?.focus();
+			}
 		} finally {
 			busy = false;
 		}
@@ -128,6 +136,7 @@
 					spellcheck="false"
 					required
 					bind:value={code}
+					bind:this={codeInput}
 				/>
 				<p class="hint">From your app, or an unused recovery code.</p>
 			</div>

@@ -358,7 +358,8 @@ func TestDisableTOTP(t *testing.T) {
 		!model.IsInvalid(err) {
 		t.Errorf("a wrong code: %v", err)
 	}
-	if err := e.s.DisableTOTP(e.ctx, e.user(t), e.login.Session, e.password, ""); !errors.Is(err, ErrBadCode) {
+	if err := e.s.DisableTOTP(e.ctx, e.user(t), e.login.Session, e.password, ""); !errors.Is(err, ErrTOTPRequired) ||
+		!model.IsInvalid(err) {
 		t.Errorf("no code: %v", err)
 	}
 	if !e.user(t).TOTPEnabled() {
