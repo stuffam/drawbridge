@@ -319,11 +319,6 @@ docker run --rm -v "$PWD":/work:ro -e DRAWBRIDGE_PACKAGING_TEST=1 debian:13-slim
   `ready-for-agent`, `ready-for-human`, `wontfix`).
 - **Domain docs:** Single-context repo (`docs/adr/`, optional `CONTEXT.md`). See
   `docs/agents/domain.md`.
-- **Knowledge graph (`graphify`):** When `graphify-out/graph.json` exists, prefer
-  `graphify query "<question>"`, `graphify path "<A>" "<B>"`, and `graphify explain "<concept>"`
-  before broad greps, and run `graphify update .` after code changes. Always install/upgrade with
-  `[sql]` (`uv tool install --force "graphifyy[sql]==<version>"`), and never `--force` past the
-  shrink guard.
 - **Deep references:** `CLAUDE.md` (full verified-facts lab log), `docs/PLAN.md` (spec & roadmap),
   `docs/adr/README.md` (ADRs D1–D13), `docs/REQUIREMENTS.md` (host/network prerequisites),
   `docs/MANUAL_CHECKLIST.md` (real-hardware verification), `docs/releasing.md` (release process).
