@@ -27,10 +27,10 @@ var openAPIOnce = sync.OnceValues(func() ([]byte, error) {
 	return json.MarshalIndent(doc, "", "  ")
 })
 
-func (h *handler) openAPI(w http.ResponseWriter, _ *http.Request) {
+func (h *handler) openAPI(w http.ResponseWriter, r *http.Request) {
 	doc, err := openAPIOnce()
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

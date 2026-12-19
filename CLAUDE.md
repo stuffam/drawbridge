@@ -1071,9 +1071,11 @@ the router allows inbound UDP 51820 to the host's stable address (with a real cl
   its list of older builds (`upgrade-from.txt`) and the script that builds and runs them
   (`upgrade.sh`).
 - `web/` is the SvelteKit app. `src/routes/(auth)/` holds setup and login, and
-  `src/routes/(app)/` everything behind a session (its `+layout.ts` is the guard). `src/lib/`
-  has the API client (`api.ts`), formatting (`format.ts`), and components. `e2e/` holds the
-  Playwright tests.
+  `src/routes/(app)/` everything behind a session (its `+layout.ts` is the guard, and asks
+  again after a dropped request, `src/lib/retry.ts`, because a load that throws ends in the
+  error page). `src/routes/+error.svelte` is that page: it says what failed
+  (`src/hooks.client.ts` puts the cause in the error) and has Try Again. `src/lib/` has the API
+  client (`api.ts`), formatting (`format.ts`), and components. `e2e/` holds the Playwright tests.
 - `packaging/` holds:
   - Both systemd units.
   - The sysusers.d, sysctl.d, modules-load.d, and NetworkManager drop-ins.

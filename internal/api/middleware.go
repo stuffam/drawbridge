@@ -199,7 +199,7 @@ func (h *handler) requireSession(next http.Handler) http.Handler {
 			return
 		}
 		if err != nil {
-			h.fail(w, err)
+			h.fail(w, r, err)
 			return
 		}
 		actor := service.ActorFrom(r.Context())

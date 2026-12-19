@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -18,7 +19,7 @@ import (
 )
 
 // fail maps an error to a status: the caller's mistakes are 4xx, everything else 500.
-func (h *handler) fail(w http.ResponseWriter, err error) {
+func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	status := views.ErrorStatus(err)
 	var limited *service.RateLimitedError
 	if errors.As(err, &limited) {
@@ -26,7 +27,12 @@ func (h *handler) fail(w http.ResponseWriter, err error) {
 	}
 	msg := err.Error()
 	if status == http.StatusInternalServerError {
-		h.log.Error("API request failed", "err", err)
+		if clientGone(r, err) {
+			// Nothing is broken, and no one is left to read the response.
+			h.log.Debug("API request canceled", "method", r.Method, "path", r.URL.Path, "err", err)
+		} else {
+			h.log.Error("API request failed", "err", err)
+		}
 		// The details are in the journal; they're no business of the network.
 		msg = "internal error; the details are in the journal (journalctl -u drawbridge)"
 	}
@@ -35,6 +41,13 @@ func (h *handler) fail(w http.ResponseWriter, err error) {
 		body.Code = "totp_required"
 	}
 	writeJSON(w, status, body)
+}
+
+// clientGone reports whether err is the request's own cancellation: the browser closed the
+// connection or navigated away while the handler was working. A canceled context somewhere
+// else (r's context still live), or any other error on a request that was canceled, is not.
+func clientGone(r *http.Request, err error) bool {
+	return errors.Is(err, context.Canceled) && errors.Is(r.Context().Err(), context.Canceled)
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) error {
@@ -56,7 +69,7 @@ func clientRef(r *http.Request) store.Ref { return store.ByID(r.PathValue("id"))
 func (h *handler) setupStatus(w http.ResponseWriter, r *http.Request) {
 	needed, err := h.svc.SetupNeeded(r.Context())
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.SetupStatus{Needed: needed})
@@ -65,12 +78,12 @@ func (h *handler) setupStatus(w http.ResponseWriter, r *http.Request) {
 func (h *handler) setup(w http.ResponseWriter, r *http.Request) {
 	var req views.SetupRequest
 	if err := decode(w, r, &req); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	login, err := h.svc.CompleteSetup(r.Context(), req.Token, req.Username, req.Password, r.UserAgent())
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	setSessionCookie(w, login.Token, login.Session.ExpiresAt)
@@ -80,12 +93,12 @@ func (h *handler) setup(w http.ResponseWriter, r *http.Request) {
 func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	var req views.LoginRequest
 	if err := decode(w, r, &req); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	login, err := h.svc.LoginWithCode(r.Context(), req.Username, req.Password, req.Code, r.UserAgent())
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	setSessionCookie(w, login.Token, login.Session.ExpiresAt)
@@ -94,7 +107,7 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
 	if err := h.svc.Logout(r.Context(), sessionFrom(r.Context()).session); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	clearSessionCookie(w)
@@ -109,12 +122,12 @@ func (h *handler) me(w http.ResponseWriter, r *http.Request) {
 func (h *handler) changePassword(w http.ResponseWriter, r *http.Request) {
 	var req views.PasswordChange
 	if err := decode(w, r, &req); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	s := sessionFrom(r.Context())
 	if err := h.svc.ChangePassword(r.Context(), s.user, s.session, req.CurrentPassword, req.NewPassword); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -125,12 +138,12 @@ func (h *handler) changePassword(w http.ResponseWriter, r *http.Request) {
 func (h *handler) totpEnroll(w http.ResponseWriter, r *http.Request) {
 	var req views.TOTPEnrollRequest
 	if err := decode(w, r, &req); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	enrollment, err := h.svc.EnrollTOTP(r.Context(), sessionFrom(r.Context()).user, req.Password)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.TOTPEnrollment{Secret: enrollment.Secret, URI: enrollment.URI})
@@ -139,13 +152,13 @@ func (h *handler) totpEnroll(w http.ResponseWriter, r *http.Request) {
 func (h *handler) totpVerify(w http.ResponseWriter, r *http.Request) {
 	var req views.TOTPVerifyRequest
 	if err := decode(w, r, &req); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	s := sessionFrom(r.Context())
 	codes, err := h.svc.EnableTOTP(r.Context(), s.user, s.session, req.Code)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.RecoveryCodes{Codes: codes})
@@ -154,12 +167,12 @@ func (h *handler) totpVerify(w http.ResponseWriter, r *http.Request) {
 func (h *handler) totpDisable(w http.ResponseWriter, r *http.Request) {
 	var req views.SecondFactorRequest
 	if err := decode(w, r, &req); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	s := sessionFrom(r.Context())
 	if err := h.svc.DisableTOTP(r.Context(), s.user, s.session, req.Password, req.Code); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -168,12 +181,12 @@ func (h *handler) totpDisable(w http.ResponseWriter, r *http.Request) {
 func (h *handler) totpRecoveryCodes(w http.ResponseWriter, r *http.Request) {
 	var req views.SecondFactorRequest
 	if err := decode(w, r, &req); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	codes, err := h.svc.NewRecoveryCodes(r.Context(), sessionFrom(r.Context()).user, req.Password, req.Code)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.RecoveryCodes{Codes: codes})
@@ -183,7 +196,7 @@ func (h *handler) sessions(w http.ResponseWriter, r *http.Request) {
 	s := sessionFrom(r.Context())
 	list, err := h.svc.ListSessions(r.Context(), s.user.ID)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	out := make([]views.SessionView, len(list))
@@ -197,7 +210,7 @@ func (h *handler) revokeSession(w http.ResponseWriter, r *http.Request) {
 	s := sessionFrom(r.Context())
 	id := r.PathValue("id")
 	if err := h.svc.RevokeSession(r.Context(), s.user.ID, id); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	if id == s.session.ID {
@@ -211,7 +224,7 @@ func (h *handler) revokeSession(w http.ResponseWriter, r *http.Request) {
 func (h *handler) getServer(w http.ResponseWriter, r *http.Request) {
 	s, err := h.svc.Settings(r.Context())
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.Settings(s))
@@ -220,7 +233,7 @@ func (h *handler) getServer(w http.ResponseWriter, r *http.Request) {
 func (h *handler) patchServer(w http.ResponseWriter, r *http.Request) {
 	var p views.SettingsPatch
 	if err := decode(w, r, &p); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	// A change that could cut the admin off waits to be kept: the browser may be on the very
@@ -229,7 +242,7 @@ func (h *handler) patchServer(w http.ResponseWriter, r *http.Request) {
 	patch.SafeApply = true
 	s, applied, err := h.svc.UpdateSettings(r.Context(), patch)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.NewSettingsResult(s, applied))
@@ -240,7 +253,7 @@ func (h *handler) patchServer(w http.ResponseWriter, r *http.Request) {
 func (h *handler) rotateServerKey(w http.ResponseWriter, r *http.Request) {
 	s, applied, err := h.svc.RotateServerKey(r.Context(), true)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.NewSettingsResult(s, applied))
@@ -250,7 +263,7 @@ func (h *handler) rotateServerKey(w http.ResponseWriter, r *http.Request) {
 func (h *handler) applyState(w http.ResponseWriter, r *http.Request) {
 	p, err := h.svc.PendingChange(r.Context())
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.ApplyState{PendingChange: views.NewPendingChange(p)})
@@ -259,12 +272,12 @@ func (h *handler) applyState(w http.ResponseWriter, r *http.Request) {
 // confirmChange keeps the change on probation.
 func (h *handler) confirmChange(w http.ResponseWriter, r *http.Request) {
 	if _, err := h.svc.ConfirmChange(r.Context()); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	s, err := h.svc.Settings(r.Context())
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.NewSettingsResult(s, service.Applied{}))
@@ -274,12 +287,12 @@ func (h *handler) confirmChange(w http.ResponseWriter, r *http.Request) {
 func (h *handler) revertChange(w http.ResponseWriter, r *http.Request) {
 	_, applied, err := h.svc.RevertChange(r.Context())
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	s, err := h.svc.Settings(r.Context())
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.NewSettingsResult(s, applied))
@@ -288,7 +301,7 @@ func (h *handler) revertChange(w http.ResponseWriter, r *http.Request) {
 func (h *handler) dnsCheck(w http.ResponseWriter, r *http.Request) {
 	probes, err := h.svc.ProbeDNS(r.Context())
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.NewDNSCheck(probes))
@@ -300,7 +313,7 @@ func (h *handler) dnsCheck(w http.ResponseWriter, r *http.Request) {
 func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	checks, err := h.svc.Diagnose(r.Context())
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.NewDiagnostics(checks))
@@ -309,7 +322,7 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 func (h *handler) serverStatus(w http.ResponseWriter, r *http.Request) {
 	st, err := h.svc.Status(r.Context())
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.NewServerStatus(st))
@@ -320,7 +333,7 @@ func (h *handler) serverStatus(w http.ResponseWriter, r *http.Request) {
 func (h *handler) listClients(w http.ResponseWriter, r *http.Request) {
 	clients, err := h.svc.Clients(r.Context())
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.Statuses(clients))
@@ -329,12 +342,12 @@ func (h *handler) listClients(w http.ResponseWriter, r *http.Request) {
 func (h *handler) addClient(w http.ResponseWriter, r *http.Request) {
 	var req views.NewClientRequest
 	if err := decode(w, r, &req); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	c, applied, err := h.svc.AddClient(r.Context(), req.Name)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	w.Header().Set("Location", "/api/clients/"+c.ID)
@@ -344,7 +357,7 @@ func (h *handler) addClient(w http.ResponseWriter, r *http.Request) {
 func (h *handler) getClient(w http.ResponseWriter, r *http.Request) {
 	c, err := h.svc.Client(r.Context(), clientRef(r))
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.Status(c))
@@ -353,17 +366,17 @@ func (h *handler) getClient(w http.ResponseWriter, r *http.Request) {
 func (h *handler) patchClient(w http.ResponseWriter, r *http.Request) {
 	var p views.ClientPatch
 	if err := decode(w, r, &p); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	c, err := h.svc.Client(r.Context(), clientRef(r))
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	if p.Name != nil {
 		if c.Client, err = h.svc.RenameClient(r.Context(), clientRef(r), *p.Name); err != nil {
-			h.fail(w, err)
+			h.fail(w, r, err)
 			return
 		}
 	}
@@ -373,7 +386,7 @@ func (h *handler) patchClient(w http.ResponseWriter, r *http.Request) {
 func (h *handler) deleteClient(w http.ResponseWriter, r *http.Request) {
 	c, applied, err := h.svc.DeleteClient(r.Context(), clientRef(r))
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.NewClientResult(c, applied))
@@ -385,7 +398,7 @@ func (h *handler) resumeClient(w http.ResponseWriter, r *http.Request) { h.setEn
 func (h *handler) setEnabled(w http.ResponseWriter, r *http.Request, enabled bool) {
 	c, applied, err := h.svc.SetEnabled(r.Context(), clientRef(r), enabled)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.NewClientResult(c, applied))
@@ -396,7 +409,7 @@ func (h *handler) setEnabled(w http.ResponseWriter, r *http.Request, enabled boo
 func (h *handler) rotateClientKeys(w http.ResponseWriter, r *http.Request) {
 	c, applied, err := h.svc.RotateClientKeys(r.Context(), clientRef(r))
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.NewClientResult(c, applied))
@@ -407,7 +420,7 @@ func (h *handler) rotateClientKeys(w http.ResponseWriter, r *http.Request) {
 func (h *handler) clientConfig(w http.ResponseWriter, r *http.Request) {
 	c, conf, err := h.svc.Config(r.Context(), clientRef(r))
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -424,12 +437,12 @@ func (h *handler) clientConfig(w http.ResponseWriter, r *http.Request) {
 func (h *handler) clientTraffic(w http.ResponseWriter, r *http.Request) {
 	resolution, lookback, err := views.ParseTrafficRange(r.URL.Query().Get("range"))
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	samples, err := h.svc.ClientTraffic(r.Context(), clientRef(r), resolution, lookback)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.NewTrafficSamples(samples))
@@ -438,12 +451,12 @@ func (h *handler) clientTraffic(w http.ResponseWriter, r *http.Request) {
 func (h *handler) clientsTraffic(w http.ResponseWriter, r *http.Request) {
 	resolution, lookback, err := views.ParseTrafficRange(r.URL.Query().Get("range"))
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	history, err := h.svc.ClientsTraffic(r.Context(), resolution, lookback)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.NewTrafficHistory(history))
@@ -452,12 +465,12 @@ func (h *handler) clientsTraffic(w http.ResponseWriter, r *http.Request) {
 func (h *handler) totalTraffic(w http.ResponseWriter, r *http.Request) {
 	resolution, lookback, err := views.ParseTrafficRange(r.URL.Query().Get("range"))
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	samples, err := h.svc.TotalTraffic(r.Context(), resolution, lookback)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.NewTrafficSamples(samples))
@@ -469,7 +482,7 @@ func (h *handler) trafficTotal(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Query().Get("range")
 	resolution, lookback, err := views.ParseTrafficRange(name)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	if name == "" {
@@ -477,7 +490,7 @@ func (h *handler) trafficTotal(w http.ResponseWriter, r *http.Request) {
 	}
 	total, err := h.svc.TrafficTotal(r.Context(), resolution, lookback)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.NewTrafficTotal(name, total))
@@ -486,12 +499,12 @@ func (h *handler) trafficTotal(w http.ResponseWriter, r *http.Request) {
 func (h *handler) clientSessions(w http.ResponseWriter, r *http.Request) {
 	before, limit, err := views.ParseSessionHistoryFilter(r.URL.Query())
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	sessions, err := h.svc.ClientSessionHistory(r.Context(), clientRef(r), before, limit)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.ClientSessions(sessions))
@@ -502,7 +515,7 @@ func (h *handler) clientSessions(w http.ResponseWriter, r *http.Request) {
 func (h *handler) events(w http.ResponseWriter, r *http.Request) {
 	f, err := views.ParseEventFilter(r.URL.Query())
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	f.ClientID = r.URL.Query().Get("client")
@@ -512,12 +525,12 @@ func (h *handler) events(w http.ResponseWriter, r *http.Request) {
 		return
 	case "", "json":
 	default:
-		h.fail(w, &model.InvalidError{Err: fmt.Errorf("format must be json or csv, not %q", format)})
+		h.fail(w, r, &model.InvalidError{Err: fmt.Errorf("format must be json or csv, not %q", format)})
 		return
 	}
 	events, err := h.svc.Events(r.Context(), f)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.Events(events))
@@ -549,7 +562,7 @@ func (h *handler) eventsCSV(w http.ResponseWriter, r *http.Request, f store.Even
 		return nil
 	})
 	if err != nil && out == nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	begin()

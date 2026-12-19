@@ -150,7 +150,8 @@ docker run --rm -v "$PWD":/work:ro -e DRAWBRIDGE_PACKAGING_TEST=1 debian:13-slim
   - `journal/` — Native journald socket logger (`DRAWBRIDGE_<KEY>` fields); `webui/` — `go:embed`
     for `internal/webui/dist/`; `sdnotify/` — systemd readiness; `version/` — version + `DocsURL`.
 - `web/` — Svelte 5 + SvelteKit 3 SPA; config in `web/vite.config.ts` (no `svelte.config.js`).
-  `src/routes/(auth)/` (setup, login), `src/routes/(app)/` (session-guarded via `+layout.ts`),
+  `src/routes/(auth)/` (setup, login), `src/routes/(app)/` (session-guarded via `+layout.ts`,
+  which retries dropped reads with `retry.ts`), `+error.svelte` (cause from `hooks.client.ts`),
   `src/lib/` (`api.ts`, `format.ts`, `*.svelte.ts`, `components/`, `*.spec.ts`), `e2e/`
   (Playwright against `serve --backend fake` on port 51899).
 - `packaging/` — systemd units, `nfpm.yaml`, `deb/{postinst,prerm,postrm}`, `sysusers/`,
