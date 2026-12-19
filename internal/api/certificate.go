@@ -10,7 +10,7 @@ import (
 func (h *handler) certificate(w http.ResponseWriter, r *http.Request) {
 	c, err := h.svc.Certificate(r.Context())
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.NewCertificate(c))
@@ -23,12 +23,12 @@ func (h *handler) certificate(w http.ResponseWriter, r *http.Request) {
 func (h *handler) installCertificate(w http.ResponseWriter, r *http.Request) {
 	var req views.CertificateInstallRequest
 	if err := decode(w, r, &req); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	c, err := h.svc.InstallCertificateFor(r.Context(), sessionFrom(r.Context()).user, req.Password, req.Certificate, req.PrivateKey)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.NewCertificate(c))
@@ -39,7 +39,7 @@ func (h *handler) installCertificate(w http.ResponseWriter, r *http.Request) {
 func (h *handler) resetCertificate(w http.ResponseWriter, r *http.Request) {
 	c, err := h.svc.ResetCertificate(r.Context())
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.NewCertificate(c))

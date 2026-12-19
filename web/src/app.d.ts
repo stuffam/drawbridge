@@ -2,7 +2,10 @@
 // for information about these interfaces
 declare global {
 	namespace App {
-		// interface Error {}
+		interface Error {
+			/** What the browser reported, for a failure that has no answer from the server to read. */
+			detail?: string;
+		}
 		// interface Locals {}
 		// interface PageData {}
 		interface PageState {

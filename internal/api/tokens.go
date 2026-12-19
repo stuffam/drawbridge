@@ -60,7 +60,7 @@ func (h *handler) requireAuth(route string, next http.Handler) http.Handler {
 				invalid()
 				return
 			}
-			h.fail(w, err)
+			h.fail(w, r, err)
 			return
 		}
 		if !tokenReadable[route] {
@@ -76,7 +76,7 @@ func (h *handler) requireAuth(route string, next http.Handler) http.Handler {
 func (h *handler) listTokens(w http.ResponseWriter, r *http.Request) {
 	list, err := h.svc.ListAPITokens(r.Context(), sessionFrom(r.Context()).user.ID)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.APITokens(list))
@@ -85,12 +85,12 @@ func (h *handler) listTokens(w http.ResponseWriter, r *http.Request) {
 func (h *handler) createToken(w http.ResponseWriter, r *http.Request) {
 	var req views.NewAPITokenRequest
 	if err := decode(w, r, &req); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	tok, secret, err := h.svc.CreateAPIToken(r.Context(), sessionFrom(r.Context()).user, req.Password, req.Name)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, views.NewAPITokenResult{Token: views.NewAPIToken(tok), Secret: secret})
@@ -98,7 +98,7 @@ func (h *handler) createToken(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) revokeToken(w http.ResponseWriter, r *http.Request) {
 	if err := h.svc.RevokeAPIToken(r.Context(), sessionFrom(r.Context()).user.ID, r.PathValue("id")); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

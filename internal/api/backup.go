@@ -27,12 +27,12 @@ var errShuttingDown = errors.New("the daemon is shutting down")
 func (h *handler) downloadBackup(w http.ResponseWriter, r *http.Request) {
 	var req views.BackupDownloadRequest
 	if err := decode(w, r, &req); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	b, err := h.svc.CreateBackupFor(r.Context(), sessionFrom(r.Context()).user, req.Password, req.Code, req.Passphrase)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	defer b.Close()
@@ -79,10 +79,10 @@ func sendFile(w http.ResponseWriter, r io.Reader, shutdown <-chan struct{}) erro
 // snapshots lists the database snapshots the host keeps. They aren't downloadable: a snapshot is
 // the database as it is on disk, with the admin's password hash in it, and unlike a backup it has
 // no passphrase. The host's own backups directory is the place for them.
-func (h *handler) snapshots(w http.ResponseWriter, _ *http.Request) {
+func (h *handler) snapshots(w http.ResponseWriter, r *http.Request) {
 	l, err := h.svc.ListSnapshots()
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, views.NewSnapshotList(l))
