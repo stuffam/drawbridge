@@ -17,6 +17,56 @@ between sections, aren't part of a release's notes.
 
 ## [Unreleased]
 
+### Notes
+
+- **Upgrading from v0.1.0 is an in-place upgrade.** No database layout changed since it, so
+  nothing is migrated, and client configs are rendered as before, so no client is flagged out of
+  date. The package restarts the web UI and leaves the tunnel running, so connected clients don't
+  drop.
+- **With two-factor authentication on, downloading a backup in the browser asks for a code** as
+  well as your password, because the file holds the 2FA secret. The code is used up as soon as
+  it's accepted, so if making the file then fails, try again with the next code from your app
+  rather than another recovery code. See the [backup
+  guide](https://stuffam.github.io/drawbridge/latest/guides/backup-restore/).
+
+### Added
+
+- **A page that says what went wrong.** When a page can't be loaded, the web UI shows what failed,
+  and what the browser reported when the server never answered, with a **Try Again** button,
+  instead of a bare "500 Internal Error". An address that doesn't exist says so and links to the
+  dashboard.
+
+### Changed
+
+- **The firewall check compares Drawbridge's whole nftables table.** Before, only a revision in the
+  table's comment was checked, so a flushed chain, a rule replaced by a looser one, a dormant
+  table, or an extra address in the admin allowlist went unnoticed. Now any change to `table inet
+  drawbridge` is drift, and the daemon applies the table again within 30 seconds. `drawbridge
+  doctor` tells a missing table (a failure) from one that was changed (a warning).
+- **A dropped request no longer stops a page from opening.** The web UI asks again, twice, for what
+  every page needs, when a request got no answer or the server stumbled.
+- **A browser that closes a page mid-request is no longer an error in the journal.** It's logged at
+  debug level; real failures are still errors.
+- **Updated dependencies:** the Go and web libraries Drawbridge is built from, SvelteKit 3 for the
+  web UI, and Go 1.27.5 for the release builds.
+
+### Fixed
+
+- **Turning 2FA off, making new recovery codes, or downloading a backup without a code could lock
+  you out.** A right password with no code counted as a wrong code. Now the page asks for the code,
+  and nothing counts against the login limits. A System page opened before 2FA was turned on shows
+  the Code field when it's needed.
+
+### Security
+
+- **A password-only confirmation no longer clears failed 2FA attempts.** Creating an API token or
+  installing a certificate asks for your password only, and a right one used to reset the count of
+  wrong codes, so codes could be guessed past the limit.
+- **First-run setup checks the setup token and the rate limit before hashing a password.** Before,
+  anyone on your network could keep the CPU busy with setup requests that would fail anyway.
+- **GO-2026-7052**, excessive CPU use in Go's HTTP/2 code: fixed by `golang.org/x/net` v0.64.0
+  and Go 1.27.5.
+
 ---
 
 ## [v0.1.0] — 2026-10-13
