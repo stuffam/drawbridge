@@ -111,6 +111,8 @@
 	$effect(() => {
 		const mine = id;
 		return onLiveEvent((e) => {
+			// The client's public address is under the new prefix.
+			if (e.kind === 'server.global_prefix_changed') void load();
 			if (e.client_id !== mine) return;
 			events = [e, ...events.filter((x) => x.id !== e.id)].slice(0, 20);
 			if (e.kind === 'client.connected' || e.kind === 'client.disconnected') void loadHistory();
@@ -187,6 +189,16 @@
 		} finally {
 			busy = false;
 		}
+	}
+
+	// The checkbox shows what the server has, so it goes back until the server answers.
+	function setInbound(box: HTMLInputElement, current: boolean) {
+		const wanted = box.checked;
+		box.checked = current;
+		void run(
+			() => api.setClientInbound(id, wanted),
+			wanted ? 'Inbound connections are allowed.' : 'Inbound connections are blocked.'
+		);
 	}
 
 	// The rename dialog saved the new name: show it, and say so.
@@ -310,6 +322,10 @@
 				<dd>{client.ipv4}</dd>
 				<dt class="text-neutral-500 dark:text-neutral-400">IPv6</dt>
 				<dd>{client.ipv6 || 'Off'}</dd>
+				{#if client.global_ipv6}
+					<dt class="text-neutral-500 dark:text-neutral-400">Global IPv6</dt>
+					<dd class="break-all" data-testid="global-ipv6">{client.global_ipv6}</dd>
+				{/if}
 				<dt class="text-neutral-500 dark:text-neutral-400">Last handshake</dt>
 				<dd>{formatAgo(client.peer?.last_handshake, now)}</dd>
 				<dt class="text-neutral-500 dark:text-neutral-400">Endpoint</dt>
@@ -334,6 +350,26 @@
 					<CopyButton text={client.public_key} />
 				</dd>
 			</dl>
+			{#if client.global_ipv6}
+				<label class="flex items-start gap-2 text-sm">
+					<input
+						type="checkbox"
+						class="mt-0.5"
+						aria-labelledby="inbound-name"
+						aria-describedby="inbound-help"
+						checked={client.inbound_ipv6}
+						disabled={busy}
+						onchange={(e) => setInbound(e.currentTarget, client!.inbound_ipv6)}
+					/>
+					<span>
+						<span id="inbound-name" class="font-medium">Allow Inbound Connections</span>
+						<span id="inbound-help" class="hint block">
+							Lets devices on the internet and your network open connections to this client. Your
+							router's firewall may still block them.
+						</span>
+					</span>
+				</label>
+			{/if}
 		</section>
 	</div>
 

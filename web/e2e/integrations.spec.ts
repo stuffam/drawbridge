@@ -151,7 +151,9 @@ test('turning AdGuard Home on names the clients, and the names follow the client
 		await expect(sync.getByRole('listitem')).toContainText('Taken');
 		await expect(sync.getByRole('listitem')).toContainText("didn't make");
 		const probe = adguard.clients().find((c) => c.name === 'Sync Probe');
-		expect(probe?.ids).toHaveLength(2); // its IPv4 and IPv6 addresses
+		// Its IPv4 and IPv6 addresses. globalipv6.spec.ts runs on this daemon first, and the prefix
+		// it turned off stays a former one, so the client has a public address too.
+		expect(probe?.ids.filter((id) => !id.startsWith('2001:db8:'))).toHaveLength(2);
 		expect(probe?.use_global_settings).toBe(true); // or AdGuard Home wouldn't block ads for it
 		expect(adguard.clients().find((c) => c.name === 'Taken')?.ids).toEqual(['192.0.2.77']);
 

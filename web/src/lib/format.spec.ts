@@ -25,6 +25,7 @@ const client = (over: Partial<Client>): Client => ({
 	enabled: true,
 	ipv4: '10.8.0.2',
 	ipv6: 'fd00::2',
+	inbound_ipv6: false,
 	public_key: 'k',
 	created_at: '2026-09-26T10:00:00Z',
 	...over
@@ -94,6 +95,9 @@ describe('events', () => {
 		expect(eventLabel('client.keys_rotated')).toBe("Rotated a client's keys");
 		expect(eventLabel('server.key_rotated')).toBe("Rotated the server's key");
 		expect(eventLabel('tls.certificate_installed')).toBe('Installed a TLS certificate');
+		expect(eventLabel('client.inbound_allowed')).toBe('Allowed inbound connections');
+		expect(eventLabel('client.inbound_blocked')).toBe('Blocked inbound connections');
+		expect(eventLabel('server.global_prefix_changed')).toBe('Adopted a new IPv6 prefix');
 		expect(eventLabel('something.new')).toBe('something.new');
 	});
 	it('lists the kinds of event, by category', () => {
@@ -108,6 +112,7 @@ describe('events', () => {
 			'AdGuard Home sync failed',
 			'AdGuard Home sync recovered',
 			'Undid a settings change (not kept in time)',
+			'Adopted a new IPv6 prefix',
 			'Corrected drift'
 		]);
 		expect(labels('admin')).toContain('Failed login');

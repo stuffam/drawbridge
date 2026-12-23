@@ -72,7 +72,8 @@
 					if (!c.config_outdated) return false;
 				} else if (stateFilter !== 'all' && clientState(c, now) !== stateFilter) return false;
 				const q = search.trim().toLowerCase();
-				return !q || c.name.toLowerCase().includes(q) || c.ipv4.includes(q) || c.ipv6.includes(q);
+				if (!q || c.name.toLowerCase().includes(q)) return true;
+				return [c.ipv4, c.ipv6, c.global_ipv6].some((a) => a?.includes(q));
 			}),
 			sort,
 			now
