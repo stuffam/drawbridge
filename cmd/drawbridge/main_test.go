@@ -341,7 +341,7 @@ func TestClientCommands(t *testing.T) {
 	if r := runCLI("", "client", "pause", "Alex's iPhone", sock); r.code != 0 || !strings.Contains(r.stdout, "Paused") {
 		t.Fatalf("pause: %+v", r)
 	}
-	if r := runCLI("", "client", "show", "Alex's iPhone", sock); !strings.Contains(r.stdout, "State:       paused") {
+	if r := runCLI("", "client", "show", "Alex's iPhone", sock); !regexp.MustCompile(`(?m)^State:\s+paused$`).MatchString(r.stdout) {
 		t.Fatalf("show after pause:\n%s", r.stdout)
 	}
 	if r := runCLI("", "client", "resume", "Alex's iPhone", sock); r.code != 0 || !strings.Contains(r.stdout, "Resumed") {
@@ -1555,5 +1555,76 @@ func TestTLSCommand(t *testing.T) {
 	}
 	if r := runCLI("", "tls", "show", "extra", sock); r.code != 2 {
 		t.Errorf("an extra argument: %+v", r)
+	}
+}
+
+func TestGlobalIPv6Commands(t *testing.T) {
+	env := newFakeEnv(t)
+	startDaemon(t, env)
+	sock := "--control=" + env.socket
+	const router = "Your router's firewall may still block connections from the internet."
+	const later = "It takes effect when global IPv6 is on."
+
+	if r := runCLI("", "client", "add", "My phone", sock); r.code != 0 {
+		t.Fatalf("add: %+v", r)
+	}
+	if r := runCLI("", "server", "show", sock); !regexp.MustCompile(`(?m)^Global IPv6:\s+off$`).MatchString(r.stdout) {
+		t.Errorf("show while off:\n%s", r.stdout)
+	}
+	if r := runCLI("", "server", "set", "--global-ipv6=true", sock); r.code != 1 || !strings.Contains(r.stderr, "no global IPv6 /64") {
+		t.Errorf("on with no prefix: %+v", r)
+	}
+
+	// Inbound can be chosen while global IPv6 is off.
+	r := runCLI("", "client", "inbound", "My phone", "allow", sock)
+	if r.code != 0 || !strings.Contains(r.stdout, router) || !strings.Contains(r.stdout, later) {
+		t.Errorf("allow while off: %+v", r)
+	}
+	r = runCLI("", "client", "show", "My phone", sock)
+	for _, want := range []string{`(?m)^Global IPv6:\s+none$`, `(?m)^Inbound IPv6:\s+allowed$`} {
+		if !regexp.MustCompile(want).MatchString(r.stdout) {
+			t.Errorf("show lacks %q:\n%s", want, r.stdout)
+		}
+	}
+
+	env.rec.Global = func() []lan.GlobalPrefix {
+		return []lan.GlobalPrefix{{Interface: "eth0", Prefix: netip.MustParsePrefix("2001:db8:1234:5600::/64")}}
+	}
+	r = runCLI("", "server", "set", "--global-ipv6", sock)
+	if r.code != 0 || !regexp.MustCompile(`(?m)^Global IPv6:\s+on, clients get addresses in 2001:db8:1234:5600:\S+/96$`).MatchString(r.stdout) {
+		t.Fatalf("on: %+v", r)
+	}
+	if r := runCLI("", "client", "show", "My phone", sock); !regexp.MustCompile(`(?m)^Global IPv6:\s+2001:db8:1234:5600:`).MatchString(r.stdout) {
+		t.Errorf("show while on:\n%s", r.stdout)
+	}
+	r = runCLI("", "client", "inbound", "My phone", "block", sock)
+	if r.code != 0 || !strings.Contains(r.stdout, `"My phone"`) || strings.Contains(r.stdout, router) || strings.Contains(r.stdout, later) {
+		t.Errorf("block: %+v", r)
+	}
+	if r := runCLI("", "client", "show", "My phone", sock); !regexp.MustCompile(`(?m)^Inbound IPv6:\s+blocked$`).MatchString(r.stdout) {
+		t.Errorf("show after block:\n%s", r.stdout)
+	}
+	r = runCLI("", "client", "inbound", "My phone", "allow", sock)
+	if r.code != 0 || !strings.Contains(r.stdout, router) || strings.Contains(r.stdout, later) {
+		t.Errorf("allow while on: %+v", r)
+	}
+	if r := runCLI("", "server", "set", "--global-ipv6=false", sock); r.code != 0 ||
+		!regexp.MustCompile(`(?m)^Global IPv6:\s+off$`).MatchString(r.stdout) {
+		t.Errorf("off: %+v", r)
+	}
+
+	for _, args := range [][]string{
+		{"client", "inbound", "phone", "maybe", sock},
+		{"client", "inbound", "phone", sock},
+	} {
+		if r := runCLI("", args...); r.code != 2 || !strings.Contains(r.stderr, "allow") {
+			t.Errorf("%v: %+v", args, r)
+		}
+	}
+	if r := runCLI("", "client", "inbound", "nobody", "allow", sock); r.code != 1 {
+		t.Errorf("unknown client: %+v", r)
+	}
+	if r := runCLI("", "help"); !strings.Contains(r.stdout, "client inbound NAME allow|block") {
+		t.Errorf("help lacks the command:\n%s", r.stdout)
 	}
 }

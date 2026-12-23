@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -25,6 +26,9 @@ const clientUsage = `Usage: drawbridge client <command> [NAME] [flags]
   rename NAME NEW-NAME
                 Rename a client. Its config and keys don't change.
   delete NAME   Delete a client.
+  inbound NAME allow|block
+                Allow or block connections from the internet to a client's public IPv6
+                address (server set --global-ipv6). They're blocked until you allow them.
   config NAME   Print the client's WireGuard config (save it as a .conf file).
   qr NAME       Show the config as a QR code to scan with the WireGuard app.
   rotate-keys NAME
@@ -37,9 +41,9 @@ Flags:
 `
 
 func clientCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	// The number of names each command takes.
+	// The number of arguments each command takes.
 	commands := map[string]int{"list": 0, "add": 1, "show": 1, "pause": 1, "resume": 1,
-		"rename": 2, "delete": 1, "config": 1, "qr": 1, "rotate-keys": 1}
+		"rename": 2, "delete": 1, "config": 1, "qr": 1, "rotate-keys": 1, "inbound": 2}
 	if len(args) == 0 {
 		fmt.Fprint(stderr, clientUsage)
 		return 2
@@ -60,6 +64,9 @@ func clientCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return flagStatus(err)
 	}
 	switch {
+	case sub == "inbound" && (len(pos) != 2 || (pos[1] != "allow" && pos[1] != "block")):
+		fmt.Fprintln(stderr, "drawbridge client inbound needs NAME and allow or block (quote names with spaces)")
+		return 2
 	case names == 1 && len(pos) != 1:
 		fmt.Fprintf(stderr, "drawbridge client %s needs exactly one NAME (quote names with spaces)\n", sub)
 		return 2
@@ -120,6 +127,25 @@ func clientCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 			fmt.Fprintf(stdout, "Paused client %q. It can't connect until it's resumed.\n", res.Client.Name)
 		} else {
 			fmt.Fprintf(stdout, "Resumed client %q.\n", res.Client.Name)
+		}
+		return warn(stderr, res.Warning, res.ApplyFailed)
+
+	case "inbound":
+		allowed := pos[1] == "allow"
+		res, err := c.SetInboundIPv6(ctx, pos[0], allowed)
+		if err != nil {
+			return fail(err)
+		}
+		if allowed {
+			fmt.Fprintf(stdout, "Allowed connections from the internet to client %q over IPv6.\n", res.Client.Name)
+		} else {
+			fmt.Fprintf(stdout, "Blocked connections from the internet to client %q over IPv6.\n", res.Client.Name)
+		}
+		if !globalAddr(res.Client).IsValid() {
+			fmt.Fprintln(stdout, "It takes effect when global IPv6 is on.")
+		}
+		if allowed {
+			fmt.Fprintln(stdout, "Your router's firewall may still block connections from the internet.")
 		}
 		return warn(stderr, res.Warning, res.ApplyFailed)
 
@@ -224,6 +250,14 @@ func addrList(v views.ClientView) string {
 	return s
 }
 
+// globalAddr is the client's public IPv6 address, or the zero address when it has none.
+func globalAddr(v views.ClientView) netip.Addr {
+	if v.GlobalIPv6 == nil {
+		return netip.Addr{}
+	}
+	return *v.GlobalIPv6
+}
+
 func clientState(v views.ClientView) string {
 	switch {
 	case !v.Enabled:
@@ -278,11 +312,21 @@ func printClient(w io.Writer, v views.ClientView, now time.Time) {
 	if v.IPv6.IsValid() {
 		ipv6 = v.IPv6.String()
 	}
+	global := "none"
+	if a := globalAddr(v); a.IsValid() {
+		global = a.String()
+	}
+	inbound := "blocked"
+	if v.InboundIPv6 {
+		inbound = "allowed"
+	}
 	rows := [][2]string{
 		{"Name", v.Name},
 		{"State", clientState(v)},
 		{"IPv4", v.IPv4.String()},
 		{"IPv6", ipv6},
+		{"Global IPv6", global},
+		{"Inbound IPv6", inbound},
 		{"Public key", v.PublicKey},
 		{"Created", v.CreatedAt.UTC().Format("2006-01-02 15:04 MST")},
 		{"Config", configText(v, now)},

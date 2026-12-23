@@ -320,18 +320,12 @@ func (h *handler) patchClient(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	c, err := h.svc.Client(r.Context(), ref(r))
+	res, err := views.PatchClient(r.Context(), h.svc, ref(r), p)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	if p.Name != nil {
-		if c.Client, err = h.svc.RenameClient(r.Context(), store.ByID(c.ID), *p.Name); err != nil {
-			h.fail(w, err)
-			return
-		}
-	}
-	writeJSON(w, http.StatusOK, views.ClientResult{Client: views.Status(c)})
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (h *handler) setEnabled(enabled bool) http.HandlerFunc {

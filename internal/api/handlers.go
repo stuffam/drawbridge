@@ -369,18 +369,12 @@ func (h *handler) patchClient(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	c, err := h.svc.Client(r.Context(), clientRef(r))
+	res, err := views.PatchClient(r.Context(), h.svc, clientRef(r), p)
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	if p.Name != nil {
-		if c.Client, err = h.svc.RenameClient(r.Context(), clientRef(r), *p.Name); err != nil {
-			h.fail(w, r, err)
-			return
-		}
-	}
-	writeJSON(w, http.StatusOK, views.ClientResult{Client: views.Status(c)})
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (h *handler) deleteClient(w http.ResponseWriter, r *http.Request) {

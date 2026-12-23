@@ -295,6 +295,13 @@ func (c *Client) RenameClient(ctx context.Context, name, newName string) (views.
 	return v, c.do(ctx, http.MethodPatch, clientPath(name, ""), views.ClientPatch{Name: &newName}, &v)
 }
 
+// SetInboundIPv6 allows (true) or blocks (false) connections from the internet to a client's
+// public IPv6 address.
+func (c *Client) SetInboundIPv6(ctx context.Context, name string, allowed bool) (views.ClientResult, error) {
+	var v views.ClientResult
+	return v, c.do(ctx, http.MethodPatch, clientPath(name, ""), views.ClientPatch{InboundIPv6: &allowed}, &v)
+}
+
 // Events returns recorded events, newest first. client ("" for all) is a client's name.
 func (c *Client) Events(ctx context.Context, client string, limit int) ([]views.EventView, error) {
 	q := url.Values{}

@@ -49,7 +49,7 @@ setups.** What exists:
   `internal/service/dnslog.go`, are all built).
 - The CLI, which talks to the daemon over the control socket:
   `server show|set|rotate-key|confirm|revert`,
-  `client list|add|show|pause|resume|rename|delete|config|qr|rotate-keys`, `events`, `doctor`,
+  `client list|add|show|pause|resume|rename|delete|config|qr|rotate-keys|inbound`, `events`, `doctor`,
   `tls show|install|reset`, and `admin setup-token|create|reset-password|disable-2fa`.
 - `drawbridge doctor`, the first slice of M5 (2026-09-29): 13 host and network checks, each with
   a fix hint, run by the daemon (`internal/diag`) and printed by the CLI. Exit status 1 when any
