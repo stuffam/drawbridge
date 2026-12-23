@@ -70,6 +70,14 @@ type Result struct {
 	Changes []string
 }
 
+// GlobalIPv6Error is a run's error when only global IPv6 failed: the firewall, the interface, and
+// the VPN's addresses are as they should be. A run in which one of those failed too returns no
+// GlobalIPv6Error, so finding one (errors.As) means that the VPN works.
+type GlobalIPv6Error struct{ Err error }
+
+func (e *GlobalIPv6Error) Error() string { return e.Err.Error() }
+func (e *GlobalIPv6Error) Unwrap() error { return e.Err }
+
 // Up brings the tunnel up: it creates the interface if it's missing, then applies
 // everything. drawbridge-tunnel.service runs it at boot.
 func (r *Reconciler) Up(ctx context.Context) (Result, error) {
@@ -197,8 +205,11 @@ func (r *Reconciler) runOn(ctx context.Context, create bool, t target) (Result, 
 	if fwErr != nil || !routed {
 		uplink = ""
 	}
-	proxyErr := syncProxies(t, s, clients, uplink, &res)
-	return res, errors.Join(fwErr, wgErr, poolErr, proxyErr)
+	globalErr := errors.Join(poolErr, syncProxies(t, s, clients, uplink, &res))
+	if fwErr == nil && wgErr == nil && globalErr != nil {
+		return res, &GlobalIPv6Error{globalErr}
+	}
+	return res, errors.Join(fwErr, wgErr, globalErr)
 }
 
 // globalUplink returns the interface whose network has the settings' current global prefix,

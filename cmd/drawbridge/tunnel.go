@@ -110,7 +110,10 @@ func runTunnel(ctx context.Context, sub string, st *store.Store, rec *reconcile.
 		log.Info("initialized a new server: new key pair and IPv6 prefix")
 	}
 	res, err := rec.Up(ctx)
-	if err != nil {
+	if errors.As(err, new(*reconcile.GlobalIPv6Error)) {
+		// The VPN works, so the unit doesn't fail. The daemon tries again, and reports it.
+		log.Warn("the tunnel works, but global IPv6 couldn't be applied in full", "err", err)
+	} else if err != nil {
 		return err
 	}
 	s, err := st.Settings(ctx)
