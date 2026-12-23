@@ -941,6 +941,105 @@ func TestProxyFailureLeavesTheTunnelUp(t *testing.T) {
 	}
 }
 
+// failingPools is a backend that refuses to add or remove the /96 addresses in fail.
+type failingPools struct {
+	wg.Backend
+	fail []netip.Prefix
+}
+
+func (f failingPools) AddAddr(name string, a netip.Prefix) error {
+	if slices.Contains(f.fail, a.Masked()) {
+		return errors.New("pool address refused")
+	}
+	return f.Backend.AddAddr(name, a)
+}
+
+func (f failingPools) DelAddr(name string, a netip.Prefix) error {
+	if slices.Contains(f.fail, a.Masked()) {
+		return errors.New("pool address kept")
+	}
+	return f.Backend.DelAddr(name, a)
+}
+
+// Global IPv6 is an extra: when a pool's address can't be added, every client still has the VPN.
+func TestPoolAddressFailureLeavesTheTunnelUp(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		on      bool
+		fail    []netip.Prefix
+		addrs   int
+		proxies int
+	}{
+		{"on, every pool refused", true, []netip.Prefix{currentPool, formerPool}, 2, 0},
+		// Without its address there's no route into the tunnel for the current pool.
+		{"on, the current pool refused", true, []netip.Prefix{currentPool}, 3, 0},
+		{"on, the former pool refused", true, []netip.Prefix{formerPool}, 3, 1},
+		{"off, former pools refused", false, []netip.Prefix{currentPool, formerPool}, 2, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			e := newGlobalEnv(t, currentPrefix, formerPrefix)
+			e.settings(t, func(s *model.Settings) { s.GlobalIPv6 = tc.on })
+			phone := e.addClient(t, "phone", false)
+			e.rec.WG = failingPools{Backend: e.wg, fail: tc.fail}
+			s, _ := e.store.Settings(ctx)
+			srv, _ := s.ServerAddrs()
+
+			// The first run creates the interface, and later ones don't stop at the failure either.
+			for _, run := range []func(context.Context) (Result, error){e.rec.Up, e.rec.Sync} {
+				if _, err := run(ctx); err == nil || !strings.Contains(err.Error(), "pool address refused") {
+					t.Fatalf("err %v", err)
+				}
+				d := e.device(t)
+				if !d.Up || d.MTU != s.MTU || !slices.Equal(peerKeys(d), []wgtypes.Key{phone.PublicKey}) {
+					t.Fatalf("the tunnel wasn't configured: %+v", d)
+				}
+				if len(d.Addrs) != tc.addrs || !slices.Contains(d.Addrs, netip.PrefixFrom(srv.IPv4, 24)) ||
+					!slices.Contains(d.Addrs, netip.PrefixFrom(srv.IPv6, 64)) {
+					t.Fatalf("addresses %v, want both of the VPN's among %d", d.Addrs, tc.addrs)
+				}
+				if ps, _ := e.wg.Proxies(); len(ps) != tc.proxies {
+					t.Fatalf("proxy entries %v, want %d", ps, tc.proxies)
+				}
+			}
+
+			// It heals on the next run that can add them.
+			e.rec.WG = e.wg
+			e.sync(t)
+			if d := e.device(t); len(d.Addrs) != 4 {
+				t.Fatalf("addresses %v, want 4", d.Addrs)
+			}
+		})
+	}
+}
+
+// A dropped pool's address that can't be removed stops nothing else either.
+func TestPoolAddressRemovalFailureStopsNothing(t *testing.T) {
+	ctx := context.Background()
+	e := newGlobalEnv(t, currentPrefix, formerPrefix)
+	phone := e.addClient(t, "phone", false)
+	e.up(t)
+	e.settings(t, func(s *model.Settings) { s.GlobalPrefixes = []netip.Prefix{currentPrefix} })
+	_ = e.wg.DelAddr("wg0", netip.PrefixFrom(currentPool.Addr().Next(), 96))
+	stray := netip.MustParsePrefix("192.168.99.1/24")
+	_ = e.wg.AddAddr("wg0", stray)
+	e.rec.WG = failingPools{Backend: e.wg, fail: []netip.Prefix{formerPool}}
+	if _, err := e.rec.Sync(ctx); err == nil || !strings.Contains(err.Error(), "pool address kept") {
+		t.Fatalf("err %v", err)
+	}
+	d := e.device(t)
+	if slices.Contains(d.Addrs, stray) || !slices.Contains(d.Addrs, netip.PrefixFrom(currentPool.Addr().Next(), 96)) {
+		t.Fatalf("addresses %v, want the current pool's and not %s", d.Addrs, stray)
+	}
+	e.wantProxies(t, wg.Proxy{Interface: "eth0", Addr: e.globalAddr(t, phone)})
+
+	e.rec.WG = e.wg
+	e.sync(t)
+	if d := e.device(t); len(d.Addrs) != 3 {
+		t.Fatalf("addresses %v, want 3", d.Addrs)
+	}
+}
+
 func TestDownRemovesOurProxies(t *testing.T) {
 	e := newGlobalEnv(t, currentPrefix)
 	e.addClient(t, "phone", false)
@@ -969,14 +1068,23 @@ func TestDownRemovesOurProxies(t *testing.T) {
 func TestPlanAddsNoProxy(t *testing.T) {
 	e := newGlobalEnv(t, currentPrefix)
 	e.up(t)
+	stale := wg.Proxy{Interface: "eth1", Addr: netip.MustParseAddr("2001:db8:1234:5600:a1b2:c3d4:0:99")}
+	if err := e.wg.AddProxy(stale); err != nil {
+		t.Fatal(err)
+	}
 	phone := e.addClient(t, "phone", false)
 	addr := e.globalAddr(t, phone)
 	e.wg.Calls = nil
 	planned := e.plan(t)
-	if want := "added proxy entry " + addr.String() + " on eth0"; !slices.Contains(planned.Changes, want) {
-		t.Fatalf("the plan %q lacks %q", planned.Changes, want)
+	for _, want := range []string{
+		"added proxy entry " + addr.String() + " on eth0",
+		"removed proxy entry " + stale.Addr.String() + " on eth1",
+	} {
+		if !slices.Contains(planned.Changes, want) {
+			t.Fatalf("the plan %q lacks %q", planned.Changes, want)
+		}
 	}
-	e.wantProxies(t)
+	e.wantProxies(t, stale)
 	if len(e.wg.Calls) != 0 {
 		t.Fatalf("a plan changed something: %v", e.wg.Calls)
 	}

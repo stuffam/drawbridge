@@ -188,14 +188,17 @@ func (r *Reconciler) runOn(ctx context.Context, create bool, t target) (Result, 
 	uplink := r.globalUplink(s)
 	fwErr := r.syncFirewall(ctx, t, r.ruleset(s, clients, uplink), &res)
 	wgErr := r.syncDevice(t, s, clients, dev, &res)
+	// Global IPv6 comes after the interface is up with the VPN's own addresses, so nothing that
+	// fails in it cuts the clients off from the VPN.
+	routed, poolErr := syncPoolAddrs(t, s, dev, &res)
 	// A proxy entry makes a client reachable from outside the VPN. When the rules that filter
-	// those connections may not be in place, no entry is wanted, so the ones there are removed
-	// until a run applies the firewall.
-	if fwErr != nil {
+	// those connections may not be in place, or the current pool has no route into the tunnel,
+	// no entry is wanted, so the ones there are removed until a run puts that right.
+	if fwErr != nil || !routed {
 		uplink = ""
 	}
 	proxyErr := syncProxies(t, s, clients, uplink, &res)
-	return res, errors.Join(fwErr, wgErr, proxyErr)
+	return res, errors.Join(fwErr, wgErr, poolErr, proxyErr)
 }
 
 // globalUplink returns the interface whose network has the settings' current global prefix,
@@ -318,6 +321,7 @@ func (r *Reconciler) syncDevice(t target, s model.Settings, clients []model.Clie
 	return nil
 }
 
+// syncAddrs sets the interface's VPN addresses. The global pools' are syncPoolAddrs's.
 func (r *Reconciler) syncAddrs(t target, s model.Settings, dev wg.Device, res *Result) error {
 	srv, err := s.ServerAddrs()
 	if err != nil {
@@ -327,21 +331,8 @@ func (r *Reconciler) syncAddrs(t target, s model.Settings, dev wg.Device, res *R
 	if srv.IPv6.IsValid() {
 		want = append(want, netip.PrefixFrom(srv.IPv6, s.IPv6.Bits()))
 	}
-	pools := s.FormerGlobalPools()
-	if pool, on := s.GlobalPool(); on {
-		pools = append(pools, pool)
-	}
-	for _, pool := range pools {
-		// The pool's route through the tunnel comes with the address, and beats the uplink's
-		// route to the /64 around it.
-		a, err := ipam.GlobalHost(pool, 1)
-		if err != nil {
-			return err
-		}
-		want = append(want, netip.PrefixFrom(a, pool.Bits()))
-	}
 	for _, a := range dev.Addrs {
-		if !slices.Contains(want, a) {
+		if !slices.Contains(want, a) && !ipam.HasGlobalTag(a.Addr(), s.GlobalTag) {
 			if err := t.wg.DelAddr(s.Interface, a); err != nil {
 				return fmt.Errorf("removing address %s: %w", a, err)
 			}
@@ -357,6 +348,49 @@ func (r *Reconciler) syncAddrs(t target, s model.Settings, dev wg.Device, res *R
 		}
 	}
 	return nil
+}
+
+// syncPoolAddrs gives the interface the server's address in each global pool. The pool's route
+// through the tunnel comes with it, and beats the uplink's route to the /64 around it. One
+// address's failure doesn't stop the others. routed reports whether the current pool's address is
+// there; it's false when global IPv6 is off.
+func syncPoolAddrs(t target, s model.Settings, dev wg.Device, res *Result) (routed bool, err error) {
+	current, on := s.GlobalPool()
+	pools := s.FormerGlobalPools()
+	if on {
+		pools = append([]netip.Prefix{current}, pools...)
+	}
+	var errs []error
+	var want []netip.Prefix
+	for _, pool := range pools {
+		a, err := ipam.GlobalHost(pool, 1)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		want = append(want, netip.PrefixFrom(a, pool.Bits()))
+	}
+	for _, a := range dev.Addrs {
+		if !ipam.HasGlobalTag(a.Addr(), s.GlobalTag) || slices.Contains(want, a) {
+			continue
+		}
+		if err := t.wg.DelAddr(s.Interface, a); err != nil {
+			errs = append(errs, fmt.Errorf("removing address %s: %w", a, err))
+			continue
+		}
+		res.Changes = append(res.Changes, "removed address "+a.String())
+	}
+	for _, a := range want {
+		if !slices.Contains(dev.Addrs, a) {
+			if err := t.wg.AddAddr(s.Interface, a); err != nil {
+				errs = append(errs, fmt.Errorf("adding address %s: %w", a, err))
+				continue
+			}
+			res.Changes = append(res.Changes, "added address "+a.String())
+		}
+		routed = routed || on && a.Masked() == current
+	}
+	return routed, errors.Join(errs...)
 }
 
 // syncProxies makes the host answer neighbor solicitations on the uplink for each enabled
