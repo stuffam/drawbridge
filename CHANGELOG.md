@@ -19,10 +19,15 @@ between sections, aren't part of a release's notes.
 
 ### Notes
 
-- **Upgrading from v0.1.0 is an in-place upgrade.** No database layout changed since it, so
-  nothing is migrated, and client configs are rendered as before, so no client is flagged out of
-  date. The package restarts the web UI and leaves the tunnel running, so connected clients don't
-  drop.
+- **Upgrading from v0.1.0 is an in-place upgrade that migrates the database** (to schema 12). A
+  snapshot of the old one is saved beside it first. The package restarts the web UI and leaves the
+  tunnel running, so connected clients don't drop. Client configs are rendered as before until you
+  turn on Global IPv6, so the upgrade flags no client as out of date.
+- **You can't go back to v0.1.0 after this upgrade.** Its web UI won't start on the migrated
+  database, though the tunnel does. Make a
+  [backup](https://stuffam.github.io/drawbridge/latest/guides/backup-restore/) before you upgrade.
+- **The package turns on `net.ipv6.conf.all.proxy_ndp`** on every host, for Global IPv6. It does
+  nothing until you turn that setting on.
 - **With two-factor authentication on, downloading a backup in the browser asks for a code** as
   well as your password, because the file holds the 2FA secret. The code is used up as soon as
   it's accepted, so if making the file then fails, try again with the next code from your app
@@ -31,6 +36,17 @@ between sections, aren't part of a release's notes.
 
 ### Added
 
+- **Global IPv6: public IPv6 addresses for clients.** With this setting on, each client gets an
+  address of its own from your home network's range in place of sharing the host's, with nothing to
+  change on the router. It's off by default, and it needs a public IPv6 `/64` on the host's network
+  connection and a prefix that rarely changes. Nothing outside the VPN can connect to a client
+  unless you allow it, one client at a time. If your prefix changes, Drawbridge follows it, and
+  clients keep IPv6 until you give them their new config. It's in Settings and on a client's page,
+  and in `drawbridge server set --global-ipv6=true` and `drawbridge client inbound NAME
+  allow|block`. It has passed the kernel tests, and hasn't run with a real client and router yet.
+  See the [Global IPv6 guide](https://stuffam.github.io/drawbridge/latest/guides/global-ipv6/).
+- **A Global IPv6 check in `drawbridge doctor`**, its fourteenth. It's skipped while the setting is
+  off.
 - **A page that says what went wrong.** When a page can't be loaded, the web UI shows what failed,
   and what the browser reported when the server never answered, with a **Try Again** button,
   instead of a bare "500 Internal Error". An address that doesn't exist says so and links to the

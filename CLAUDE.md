@@ -49,16 +49,18 @@ setups.** What exists:
   `internal/service/dnslog.go`, are all built).
 - The CLI, which talks to the daemon over the control socket:
   `server show|set|rotate-key|confirm|revert`,
-  `client list|add|show|pause|resume|rename|delete|config|qr|rotate-keys|inbound`, `events`, `doctor`,
-  `tls show|install|reset`, and `admin setup-token|create|reset-password|disable-2fa`.
-- `drawbridge doctor`, the first slice of M5 (2026-09-29): 13 host and network checks, each with
-  a fix hint, run by the daemon (`internal/diag`) and printed by the CLI. Exit status 1 when any
-  check fails, 0 otherwise. The System page (the pulse icon in the header,
-  `GET /api/system/health`) shows the same checks. The dashboard raises the ones that warn or
-  fail in a banner that links to the System page (2026-10-04): it asks when it opens, every five
-  minutes while it's showing, and when the settings change, and it leaves out the tunnel check and
-  an unset endpoint, which the dashboard already says itself from fresher data. The comparison of
-  the endpoint's A record with the current public IPv4 address isn't built (docs/PLAN.md §16).
+  `client list|add|show|pause|resume|rename|delete|config|qr|rotate-keys|inbound`, `events`,
+  `doctor`, `tls show|install|reset`, and
+  `admin setup-token|create|reset-password|disable-2fa`.
+- `drawbridge doctor`, the first slice of M5 (2026-09-29): 14 host and network checks (the
+  fourteenth, Global IPv6, is a skip while that setting is off), each with a fix hint, run by the
+  daemon (`internal/diag`) and printed by the CLI. Exit status 1 when any check fails, 0 otherwise.
+  The System page (the pulse icon in the header, `GET /api/system/health`) shows the same checks.
+  The dashboard raises the ones that warn or fail in a banner that links to the System page
+  (2026-10-04): it asks when it opens, every five minutes while it's showing, and when the settings
+  change, and it leaves out the tunnel check and an unset endpoint, which the dashboard already says
+  itself from fresher data. The comparison of the endpoint's A record with the current public IPv4
+  address isn't built (docs/PLAN.md §16).
 - `drawbridge backup create|restore` (2026-10-03), the second slice of M5: one file with a
   consistent snapshot of the database and the secret key, encrypted with a required passphrase
   (`internal/backup`, docs/user_docs/guides/backup-restore.md). `create` goes through the daemon;
@@ -102,7 +104,7 @@ setups.** What exists:
   for the code in a second step. `drawbridge admin disable-2fa` is the way back for an admin who
   lost the app and the codes.
 - The upgrade matrix (2026-10-04), the eighth slice of M5 (docs/PLAN.md §12). Its data half runs in
-  `go test`: a database as each schema from 1 to 11 left it, for a used host and one never set up
+  `go test`: a database as each schema from 1 to 12 left it, for a used host and one never set up
   (`internal/store/storetest`), is opened by this build and restored from an old backup and an old
   snapshot (`TestUpgradeFromEverySchema`, `TestRestoreFromEverySchema`). Its tunnel half, `make
   test-upgrade`, sets a host up with a real older binary built from each ref in
@@ -145,6 +147,17 @@ setups.** What exists:
   after its files were tried on two Raspberry Pis. v0.1.0, the first release, was published
   2026-10-14, after its own files were tried on a Raspberry Pi and an amd64 virtual server (§11.1,
   docs/MANUAL_CHECKLIST.md §20).
+- Global IPv6 for clients (2026-12-23, ahead of the rest of M6,
+  docs/adr/0014-global-ipv6-ndp-proxy.md, docs/PLAN.md §5.2, docs/user_docs/guides/global-ipv6.md):
+  each client gets a public IPv6 address borrowed from the LAN's /64, and the host answers neighbor
+  discovery for it (proxy NDP). One setting, off by default (`server set --global-ipv6=true|false`,
+  a checkbox in Settings), and a switch for each client that lets connections in (`client inbound
+  NAME allow|block`, a checkbox on its page). The addresses are computed from a stored prefix, a
+  random tag, and the client's host number (`internal/model/global.go`, `internal/ipam/global.go`);
+  the reconciler applies them; and the daemon follows a new prefix after 5 minutes
+  (`internal/service/globalipv6.go`, `serve --global-prefix-settle`) and keeps up to 8 former ones
+  working through NAT66. Schema 12. It has run in the kernel tests, and not yet with a real client
+  or router. A routed /64 isn't built.
 - The authenticated JSON API over HTTPS on port 51821 (`internal/api/openapi.json`): first-run
   setup, sessions, server settings, clients, and the event log, reachable only from the LAN and
   the VPN. A dashboard that can't log in (Homepage) reads the status with a read-only API token,
@@ -190,7 +203,8 @@ the runner facts below (kernel, systemd, ShellCheck, Playwright's system librari
 WireGuard integration tests (`test/integration`, the "Integration" job) run on that VM, which has
 root through sudo and Ubuntu's kernel. The job loads the kernel modules first, and the tests pass
 there (first on 2026-09-26). The tests work only inside network namespaces they create.
-`test/integration/preflight.sh` checks every requirement at once before the tests run.
+`test/integration/preflight.sh` checks every requirement at once before the tests run. They run
+without root too, in an unprivileged user namespace (see "Commands").
 
 Keep the Integration job on GitHub-hosted runners. A self-hosted runner (docs/MANUAL_CHECKLIST.md
 §4 lists what one needs) must never be attached to this repo while it's public: it would run code
@@ -344,6 +358,22 @@ CLI against its control socket, and a client namespace that configures WireGuard
 `DRAWBRIDGE_INTEGRATION=1` they skip, so they never fail silently on a machine that can't run
 them; the Makefile target and CI set it.
 
+`make test-integration` needs root, and sudo may ask for a password, which a session can't type.
+Where the kernel modules are loaded and unprivileged user namespaces are allowed, the tests run
+without it, in a namespace of their own that never sees the host's network (2026-12-23, on the
+reference platform's kernel, 6.18):
+
+```bash
+make build && go test -c -tags integration -o /tmp/integration.test ./test/integration
+cd test/integration && DRAWBRIDGE_INTEGRATION=1 DRAWBRIDGE_BIN="$PWD/../../dist/drawbridge" \
+  unshare -Urnm bash -c 'mount -t tmpfs t /run; mkdir /run/netns; PATH=$PATH:/usr/sbin:/sbin
+    exec /tmp/integration.test -test.v -test.count=1 -test.run "^TestGlobalIPv6$"'
+```
+
+`preflight.sh` passes inside that `unshare` as well. Two things can't run there, and CI runs both:
+the two journal tests skip, because the tmpfs on `/run` hides journald's socket, and the upgrade
+test skips without an older build (`DRAWBRIDGE_OLD_BIN`, which `make test-upgrade` sets).
+
 One Go test, or one web test file:
 
 ```bash
@@ -454,7 +484,9 @@ These are the rules most likely to get silently broken.
   isn't on that list applies at once and can't be undone, so a new setting like that goes on it.
   The server's key is on it (`Service.RotateServerKey`). A change's description
   (`settingsChanges`, which the event log and the web bar show) carries the server's public key
-  and never the private one.
+  and never the private one. An undo restores everything in the snapshot except the global IPv6 tag
+  and the known prefixes, which it keeps (`KeepGlobalIdentity`), because a client may hold a config
+  made from them.
 - **An installed TLS certificate is never replaced unasked, and its key stays out of sight.**
   `tlscert.Store` serves the admin's certificate (`tls/uploaded.pem`, mode 0600) when it loads,
   even after it expires: the doctor warns and fails, and the admin renews it (nothing does). A
@@ -503,6 +535,25 @@ These are the rules most likely to get silently broken.
   Only the TCP connection's address counts. Never trust `X-Forwarded-For` or similar headers.
   Never serve the UI through a reverse proxy on the same host: its requests arrive from the host
   itself and would pass both layers (§6.5).
+- **No global IPv6 pool ever joins the admin allowlist**, current or former, in either layer
+  (`Settings.AdminSources`). The current one is inside the LAN's /64, which is admitted already. A
+  former prefix may belong to another of the ISP's customers by now, so admitting it would open the
+  admin UI to them. `TestPoolsAreNotAdminSources` checks.
+- **No proxy NDP entry without the rules that filter what it lets in.** When the
+  firewall can't be applied, or the current pool's address can't be put on `wg0`, the reconciler
+  wants no proxy NDP entry and removes ours until a run succeeds
+  (`TestFirewallFailureRemovesOurProxies`, `TestPoolAddressFailureLeavesTheTunnelUp`). `tunnel down`
+  removes the entries before the table. Inbound is off for every client until the admin allows it,
+  and turning it off stops new connections: the open ones pass as `established` until they end or
+  the client is paused.
+- **Only proxy NDP entries with this installation's tag are Drawbridge's** (`ipam.HasGlobalTag`), on
+  any interface. Any other entry on the host is someone else's and stays
+  (`TestForeignProxyEntriesStay`).
+- **While global IPv6 has never been turned on, nothing about it shows.** The ruleset's text and
+  every client's config fingerprint are what they were before the feature, so an upgrade changes no
+  table and flags no client (`TestGlobalIPv6NeverOnTouchesNothing`,
+  `TestFingerprintIsTheHashOfAKnownText`). Only the daemon writes an adopted prefix, and `tunnel up`
+  reads.
 - **Every change is an event.** Service methods that change something call `record` with the
   actor from the context (the web user, the CLI's account from the socket's peer credentials,
   or the daemon). A new change needs its event, and a test that checks it. `record` also logs the
@@ -584,10 +635,14 @@ These are the rules most likely to get silently broken.
   a test or Sync Now shows the account works (`refusedLogin`). Anything new that calls AdGuard
   Home on its own must honor `refusedLogin.has` first.
 - **Name sync touches only what Drawbridge made.** An AdGuard Home client it has no record of is
-  never edited or deleted, unless its name and addresses are exactly a client's (adopted without
-  a write). It adds clients with the global settings on, and changes a client by reading it back
-  and changing only its name and addresses. The tests for each of these are in
-  `adguardsync_test.go`; a change to the sync that breaks one is breaking something real.
+  never edited or deleted, unless it's a client's own (`adoptable`): it has exactly the client's
+  name, and its ids are both of the client's VPN addresses plus any of that client's own global
+  addresses, and nothing else. It's adopted without a write when nothing is missing, and the next
+  round adds the global addresses it lacks (without that, reconnecting AdGuard Home after a new
+  prefix would be a conflict for every client). It adds clients with the global settings on, and
+  changes a client by reading it back and changing only its name and addresses. The tests for each
+  of these are in `adguardsync_test.go`; a change to the sync that breaks one is breaking something
+  real.
 - **A backup holds the key, so it's always encrypted, and restore is never in the web UI.** The
   file carries `secret.key` beside the database it unlocks, so `backup.Write` refuses a
   passphrase under 12 characters, and nothing writes one unencrypted. Restore replaces the
@@ -840,7 +895,8 @@ building twice with every source file's modification time changed between the bu
 - `nft_rt` and `nft_exthdr` (the MSS clamp's `rt mtu` and `tcp option maxseg`) are compiled
   into `nf_tables.ko`, as are meta, payload, and the set types (`nf_tables-objs` in the
   kernel's `net/netfilter/Makefile`). They never appear in `/sys/module` or to `modprobe`. The
-  ruleset's only separate nftables modules are `nft_chain_nat` and `nft_masq`.
+  ruleset's only separate nftables modules are `nft_chain_nat` and `nft_masq`, and `nft_ct` for the
+  `ct state` rule once global IPv6 has been turned on (2026-12-23, `modinfo` on a 6.18 kernel).
 - GitHub's `ubuntu-24.04` runner (2026-09-26): kernel 6.17.0-1022-azure, `ip` and `nft`
   preinstalled, and root through passwordless sudo. The modules load without
   `linux-modules-extra`, the preflight's probes all pass, and the kernel tests pass there
@@ -941,6 +997,18 @@ empty `$2`. A script can't tell the first three apart by its arguments.
       refusal is what the loser of two overlapping publishes in `docs.yml` gets: its checkout
       fetches every branch, so it starts current and is refused only by a push in between.
 
+**Proxy NDP and global IPv6** (2026-12-23, kernel 6.18 with real WireGuard, in unprivileged
+namespaces on the reference platform; no real client, router, or ISP yet):
+
+- `net.ipv6.conf.all.proxy_ndp=1` is enough: the interface's own `proxy_ndp` can stay 0.
+- The pool's /96 on `wg0` beats the uplink's /64, so a client's address inside the LAN's prefix is
+  routed into the tunnel.
+- Replies keep coming after repeated unicast neighbor probes.
+- The forward rule (`ct state != { established, related } drop`) blocks and allows as intended, with
+  nft 1.0.9 and with the host's own.
+- **Taking the uplink down deletes its proxy entries**, and bringing it up doesn't restore them. The
+  next reconcile does.
+
 **The plan's example ruleset** (§5.3) passes `nft -c` and loads in a network namespace with
 nftables 1.0.9.
 
@@ -960,8 +1028,10 @@ uplink (the interface with the default route) is on 192.0.2.0/24, and a second i
   and `drawbridge admin setup-token` showed both.
 - Go's `tls.LoadX509KeyPair` fills in `Certificate.Leaf` (Go 1.23 and later).
 
-**Still unverified** (plan §16): routed IPv6 (M6) depends on the router accepting IPv6 static
-routes and on the ISP's delegated prefix size, which vary by network.
+**Still unverified** (plan §16): global IPv6 with a real client, router, and ISP
+(docs/MANUAL_CHECKLIST.md §21), and CI's 6.17 kernel hasn't run its test yet. A routed /64 (M6, not
+built) depends on the router accepting IPv6 static routes and on the ISP's delegated prefix size,
+which vary by network.
 
 **Verified on the reference platform** (docs/MANUAL_CHECKLIST.md): an IPv6 endpoint works when
 the router allows inbound UDP 51820 to the host's stable address (with a real client,
@@ -982,14 +1052,15 @@ the router allows inbound UDP 51820 to the host's stable address (with a real cl
 ## Where things live
 
 - `docs/PLAN.md` is the specification. Read it first. §13 has the planned repository layout.
-- `docs/adr/` holds one decision record per decision in the plan's §3 (D1–D13).
+- `docs/adr/` holds one decision record per decision in the plan's §3 (D1–D14).
 - `docs/MANUAL_CHECKLIST.md` records what has actually run on real hardware.
 - `docs/user_docs/` is the end user's documentation, and the only part of `docs/` the site
-  publishes: `index.md` (what Drawbridge is), `getting-started.md` (what to have first, installing
-  a release's package, and setting up after), and `guides/`, an index (the web UI's Help icon opens
+  publishes: `index.md` (what Drawbridge is), `getting-started.md` (what to have first, installing a
+  release's package, and setting up after), and `guides/`, an index (the web UI's Help icon opens
   it) and one page for each topic: backup and restore, database snapshots, the web UI's TLS
-  certificate, two-factor authentication, read-only API tokens, the Homepage dashboard, upgrading,
-  and removing. A guide that says "Coming soon..." is a placeholder, and the index says so too.
+  certificate, two-factor authentication, global IPv6, read-only API tokens, the Homepage dashboard,
+  upgrading, and removing. A guide that says "Coming soon..." is a placeholder, and the index says
+  so too.
 - `docs/REQUIREMENTS.md` lists what a host and network need, and the known roadblocks. It's for
   contributors; the user docs say what an end user needs in their own words.
 - `docs/releasing.md` is the maintainer's guide to cutting a release: the changelog pull request
@@ -1000,13 +1071,15 @@ the router allows inbound UDP 51820 to the host's stable address (with a real cl
 - The core engine, in `internal/`:
   - `model/` holds the domain types and validation, and `store/` is SQLite with embedded
     migrations.
-  - `keys/` generates keys and seals secrets; `ipam/` allocates addresses.
-  - `wg/` is the WireGuard backend, a kernel implementation plus a fake for tests.
-    `firewall/` renders and applies the nftables table; its golden file is in `testdata/`.
+  - `keys/` generates keys and seals secrets; `ipam/` allocates addresses, and computes clients'
+    global ones (global.go).
+  - `wg/` is the WireGuard backend, a kernel implementation plus a fake for tests, and it lists,
+    adds, and removes proxy NDP entries. `firewall/` renders and applies the nftables table; its
+    golden files are in `testdata/`.
   - `reconcile/` applies the database to the kernel.
   - `service/` is the management logic: clients and settings (service.go), setup, logins, and
-    sessions (auth.go), and the event log (events.go). `control/` is the Unix-socket API and
-    its client, and `views/` holds the JSON shapes both APIs share.
+    sessions (auth.go), the event log (events.go), and global IPv6 (globalipv6.go). `control/` is
+    the Unix-socket API and its client, and `views/` holds the JSON shapes both APIs share.
   - `clientconf/` renders client configs and terminal QR codes.
   - `diag/` holds the doctor's checks. The daemon runs them, not the CLI, because `nft -j list
     ruleset` needs `CAP_NET_ADMIN`. Every read goes through `diag.Host` (an `fs.FS` rooted at
@@ -1030,11 +1103,11 @@ the router allows inbound UDP 51820 to the host's stable address (with a real cl
     `store.WithSchemaLimit` making the schema) and reads them back through the current store
     (`Verify`); it has one feature per migration, and `Kept`, `Rows`, and `Schema` compare a
     database before and after an upgrade. Only tests import it.
-  - `auth/` has password hashing, tokens, the login rate limiter, and TOTP codes and recovery
-    codes (totp.go); `lan/` detects the LAN and builds the admin allowlist; `tlscert/` makes the
-    self-signed certificate and holds the one in use (`Store`, which swaps it live and keeps the
-    admin's own). `tlscert/tlscerttest` makes certificates for tests, so none is checked into the
-    repository.
+  - `auth/` has password hashing, tokens, the login rate limiter, and TOTP codes and recovery codes
+    (totp.go); `lan/` detects the LAN and the uplink's usable global prefixes, and builds the admin
+    allowlist; `tlscert/` makes the self-signed certificate and holds the one in use (`Store`, which
+    swaps it live and keeps the admin's own). `tlscert/tlscerttest` makes certificates for tests, so
+    none is checked into the repository.
 - `internal/api/` serves the JSON API (documented in `openapi.json`, with the security
   middleware in middleware.go) and the embedded web app. `internal/webui/` embeds the
   build that `make web` copies into `internal/webui/dist/`. `internal/sdnotify/` reports

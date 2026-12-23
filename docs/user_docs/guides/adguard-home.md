@@ -31,13 +31,14 @@ for Drawbridge is best (`AdGuardHome.yaml` can list several users).
 
 ## What Name Sync Does
 
-Drawbridge adds each client to AdGuard Home under its name and its VPN addresses. It keeps them up
+Drawbridge adds each client to AdGuard Home under its name and its addresses. It keeps them up
 to date as you add, rename, and delete clients, and looks again every few minutes. The card says
 when it last synced and how many clients have their name there.
 
-- It changes only the clients it added, and keeps whatever else you set on them in AdGuard Home.
-  A client it didn't add is left alone, unless its name and addresses are exactly a client's, in
-  which case Drawbridge takes it over without changing it.
+- It changes only the clients it added, and keeps whatever else you set on them in AdGuard Home. An
+  entry it didn't add is left alone, unless it has a client's name, both of its VPN addresses, and
+  no address that isn't that client's. Drawbridge takes that one over, and adds the client's [public
+  IPv6 addresses](global-ipv6.md) if any are missing.
 - If a client can't be named, such as when its name is already on another entry, the card lists it
   and says why. Settle it in AdGuard Home, then press **Sync Now**.
 

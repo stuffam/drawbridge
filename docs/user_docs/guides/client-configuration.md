@@ -15,7 +15,8 @@ sudo drawbridge client add phone --qr
 
 A name is up to 64 letters, digits, spaces, and `.` `_` `'` `-`. Drawbridge gives the client its
 own addresses (IPv6 as well as IPv4, when the VPN has IPv6) and its own keys. It can't give a
-client a config until the [endpoint is set](server-configuration.md).
+client a config until the [endpoint is set](server-configuration.md). A client can have a public
+IPv6 address too: see [Global IPv6](global-ipv6.md).
 
 ## Connecting a Device
 
@@ -38,12 +39,12 @@ prints the config.
 
 ## When a Client Config Is Outdated
 
-A config holds the endpoint, port, MTU, DNS servers, and keepalive, the server's public key, and
-the client's own keys. If one of them changes after you handed out a config, the client shows as
-**outdated**, in the list, on its page, and in the dashboard's Outdated count. Until the device has
-the new config it keeps using the old one, which stops working after some changes (a new endpoint
-or port, or a rotated key). Show the QR code or download the config again, and import it on the
-device, and the flag clears.
+A config holds the endpoint, port, MTU, DNS servers, and keepalive, the server's public key, and the
+client's own addresses and keys. If one of them changes after you handed out a config, the client
+shows as **outdated**, in the list, on its page, and in the dashboard's Outdated count. Until the
+device has the new config it keeps using the old one, which stops working after some changes (a new
+endpoint or port, or a rotated key). Show the QR code or download the config again, and import it on
+the device, and the flag clears.
 
 ## What Can Be Seen about a Client
 

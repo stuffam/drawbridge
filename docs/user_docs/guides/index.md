@@ -23,6 +23,8 @@ Each guide covers one topic. If you haven't installed Drawbridge yet, start with
 - [DNS Settings](dns-settings.md): choose the DNS servers your clients use, or use a resolver on
   the host.
 - [Addressing](addressing.md): coming soon.
+- [Global IPv6](global-ipv6.md): give each client a public IPv6 address of its own, and choose which
+  ones accept connections.
 - [AdGuard Home](adguard-home.md): connect it, keep its client names in sync, and see a client's
   recent DNS queries.
 - [Pi-hole](pi-hole.md): coming soon.

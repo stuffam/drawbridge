@@ -101,7 +101,7 @@ They run in this order: the tunnel first, then the host under it, then what's ar
   `temporary`, and `ip -6 route show default` should show a route on the same interface. It also
   warns when the prefix has changed and some clients still need their new config, because until
   then they may be using a former address. It's also skipped if that sysctl or the network can't be
-  read.
+  read. See [Global IPv6](global-ipv6.md).
 - **VPN subnets and the LAN.** Fails when a VPN subnet overlaps a subnet on your home network, so
   a client can't tell which network an address is on. The VPN's subnet can't be changed after
   setup yet, so move your home network to another subnet on the router. It warns when the host's

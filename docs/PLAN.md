@@ -14,7 +14,8 @@ in the product name.
 > CI, and `docs/MANUAL_CHECKLIST.md` records what has run on real hardware.
 > `drawbridge doctor`, the diagnostics page, `drawbridge backup create|restore`, the local
 > snapshots, the backup download on the System page, outdated-config tracking, client key
-> rotation, safe apply, and rotating the server's key, slices of M5, are built too.
+> rotation, safe apply, and rotating the server's key, slices of M5, are built too, and so is global
+> IPv6 for clients (§5.2), ahead of the rest of M6.
 > `docs/REQUIREMENTS.md` lists what the host and network need, and the known roadblocks.
 
 ---
@@ -90,6 +91,7 @@ and lets it in over IPv6. The kernel integration tests also run on Ubuntu 24.04 
 | D11 | Admin UI exposure | **Home network and VPN only** (decided), enforced both in the app and in nftables. The admin may add extra private-range sources, such as a Tailscale tailnet, as a setting (2026-09-26) | Anyone who controls the UI can reach the whole home network, so it must never face the internet. Two independent layers keep it off the internet even if one is misconfigured. |
 | D12 | Client DNS | **Public resolvers by default; a resolver on the host, such as AdGuard Home, when one answers on the VPN addresses** (decided; amended 2026-09-29); optional AdGuard Home integration syncs client names through its REST API (M4) | Ad-blocking and per-client DNS query logs for VPN clients, with no second resolver to run, on hosts that have one; a working default on hosts that don't. The setup wizard and Settings check the VPN addresses (`GET /api/server/dns-check`) and preselect the host only when it answers. |
 | D13 | Documentation site | **Zensical, built from `docs/user_docs/` and published to GitHub Pages by a workflow** (decided 2026-10-04; versioned with mike, amended 2026-10-09) | Readers who aren't contributors get navigation, search, and a stable URL, and the Markdown stays GitHub-flavored (a user doc's title comes from its front matter, so GitHub shows it without a heading). Zensical is the successor to Material for MkDocs, which is in maintenance mode. It's alpha, so its version is pinned and the build is strict on every pull request. The site keeps `dev` and a version for each released minor in the `gh-pages` branch, which is now the Pages source; ADR 0013 has the trade-offs. |
+| D14 | Global IPv6 for clients | **Addresses borrowed from the LAN's own /64, with the host proxying neighbor discovery for them** ([ADR 0014](adr/0014-global-ipv6-ndp-proxy.md), decided 2026-12-23); off by default, inbound blocked per client, NAT66 stays the default. A routed /64 isn't built | It works behind any router, where a routed /64 needs a larger delegation and a router that takes IPv6 static routes. Clients stop sharing the host's address, operating systems stop preferring IPv4, and the admin can let one client accept connections. A new prefix is followed, and old configs keep working through NAT66 (§5.2, §5.3). |
 
 ---
 
@@ -133,8 +135,8 @@ All roles are subcommands of a single binary, `drawbridge`:
 |---|---|
 | `drawbridge serve` | The long-running daemon: HTTP API, SSE, embedded SPA, reconciler, and monitor. |
 | `drawbridge tunnel up\|down` | Used by `drawbridge-tunnel.service` to bring the VPN up or down from DB state (M1). |
-| `drawbridge server show\|set\|rotate-key\|confirm\|revert` | Shows or changes the server's settings: endpoint, port, MTU, DNS, keepalive, client isolation (M1). `set --safe` undoes a change that could lock the admin out unless `confirm` keeps it in time; `revert` undoes it now. `rotate-key` gives the server a new key (M5). |
-| `drawbridge client list\|add\|show\|pause\|resume\|rename\|delete\|config\|qr\|rotate-keys` | Headless client management. `qr` prints the QR code in the terminal (M1; `rename` M2; `rotate-keys` M5). |
+| `drawbridge server show\|set\|rotate-key\|confirm\|revert` | Shows or changes the server's settings: endpoint, port, MTU, DNS, keepalive, client isolation (M1), global IPv6 (`set --global-ipv6=true\|false`). `set --safe` undoes a change that could lock the admin out unless `confirm` keeps it in time; `revert` undoes it now. `rotate-key` gives the server a new key (M5). |
+| `drawbridge client list\|add\|show\|pause\|resume\|rename\|delete\|config\|qr\|rotate-keys\|inbound` | Headless client management. `qr` prints the QR code in the terminal (M1; `rename` M2; `rotate-keys` M5). `inbound NAME allow\|block` is the switch for connections to a client's global IPv6 address (§5.2). |
 | `drawbridge events [--client NAME]` | The event log: changes from the web and the CLI, logins, and corrected drift (M2). |
 | `drawbridge apply [--dry-run]` | Reconciles once and prints the diff; `--dry-run` prints what it would change and changes nothing (M5). |
 | `drawbridge admin create\|reset-password\|disable-2fa\|setup-token` | Recovery when locked out of the UI (M2; `disable-2fa` M5, built). |
@@ -229,7 +231,8 @@ startup, after every change, every 30 s to detect drift, and from `drawbridge tu
       daemon's runs leave a missing interface alone, so a tunnel the admin stopped stays
       stopped (ADR 0008).
     - Set the private key and listen port.
-    - Add or remove addresses to match the desired state.
+    - Add or remove addresses to match the desired state, the server's in each global IPv6 pool
+      included (§5.2). A pool's address that fails doesn't stop the rest.
     - Set the MTU and bring the link up.
 3. **Peers:** diff the kernel peers against the enabled clients in the DB.
     - Add new peers and remove stale ones.
@@ -245,7 +248,12 @@ startup, after every change, every 30 s to detect drift, and from `drawbridge tu
    process that hasn't applied the table itself (the daemon, after the tunnel unit loaded it at
    boot) applies it once, and doesn't report that as drift, which it can't tell apart (ADR 0006,
    amended 2026-12-13).
-6. **Record** the applied revision. If step 1 corrected drift (for example, after someone ran
+6. **Proxy NDP entries**, while global IPv6 is on (§5.2): one on the uplink for each enabled
+   client's current global address. Any other entry with this installation's tag is removed, on any
+   interface, and entries without it are never touched. When step 5 failed, or the current pool's
+   address isn't on `wg0`, none is wanted, so ours are all removed: an entry without the rules
+   would leave a client reachable unfiltered. `tunnel down` removes them first.
+7. **Record** the applied revision. If step 1 corrected drift (for example, after someone ran
    `wg set` by hand, or `nftables.service` ran `flush ruleset`), log a warning event.
 
 **Safe apply (commit-confirm; built 2026-10-04).** Some changes can cut off an admin who is
@@ -256,19 +264,22 @@ automatically.
 
 - **What waits.** `needsConfirmation` (`internal/service/safeapply.go`) lists it, and today it's
   a change to the listen port and the removal of a source from the admin UI's allowlist (which
-  can be the one the admin is on). The endpoint, DNS, keepalive, MTU, client isolation, and adding
-  a source can't lock anyone out, so they apply as before. Rotating the server's key is on the
-  list too (§6.2), and changing the subnets will join it when it exists.
+  can be the one the admin is on). The endpoint, DNS, keepalive, MTU, client isolation, global IPv6
+  (the VPN addresses work either way), and adding a source can't lock anyone out, so they apply as
+  before. Rotating the server's key is on the list too (§6.2), and changing the subnets will join it
+  when it exists.
 - **Who waits.** Every change from the web UI. The CLI applies at once, because the person at the
   host can't be cut off by it, unless it's told to (`server set --safe`): an admin on SSH over the
   VPN can ask for the same protection.
 - **The mechanics.** The change and the settings it replaced are written in one transaction
   (`pending_apply`, schema 10; `store.UpdateSettingsWith`), with the server's key sealed apart so
   it's never stored unencrypted. The deadline is in the database, not in the daemon's memory, so a
-  restart or a reboot inside the window still undoes the change: the daemon looks when it starts
-  and then every second (`Service.RunSafeApply`), and `drawbridge-tunnel.service`, which applies
-  whatever the database says at boot, is corrected by the daemon right after. Undoing writes the
-  old settings back and reconciles.
+  restart or a reboot inside the window still undoes the change: the daemon looks when it starts and
+  then every second (`Service.RunSafeApply`), and `drawbridge-tunnel.service`, which applies
+  whatever the database says at boot, is corrected by the daemon right after. Undoing writes the old
+  settings back and reconciles. Two things survive an undo: the global IPv6 tag and the prefixes
+  learned meanwhile (`model.Settings.KeepGlobalIdentity`), because a client may already hold a
+  config made from them. Whether global IPv6 is on goes back with the rest.
 - **Keeping and undoing.** `POST /api/server/apply/confirm` keeps it, and `.../revert` undoes it
   at once; `drawbridge server confirm|revert` do the same. A keep that arrives at or after the
   deadline doesn't count: the change is undone and the answer is 409, so there's no race with the
@@ -328,18 +339,50 @@ safe apply, and every client config is then flagged as outdated (§6.1).
    changes.
     - Per RFC 6724, many operating systems prefer IPv4 over a ULA source for dual-stack
       destinations. IPv6-only destinations still work. This is expected behavior, not a bug.
-2. **Routed GUA (advanced, M6).** Clients get global addresses, so there's no NAT and they get
-   native IPv6. It depends on a stable prefix from the ISP. There are two ways to do
-   it:
-    - **Routed /64:** the router routes a separate /64 from the ISP's delegated prefix to the host.
-      This needs the ISP to delegate more than a /64 (for example, a /56) and the router to accept
-      an **IPv6** static route. Many consumer routers accept IPv4 static routes only (§16).
-    - **NDP proxy:** clients get addresses from a reserved slice of the LAN's own /64, and the host
-      answers neighbor discovery for them (`proxy_ndp` sysctl plus proxy entries managed by the
-      reconciler). It needs no router support, so it's the fallback when the router can't route
-      IPv6.
+2. **Global IPv6.** Clients get a public address each, beside their ULA, so their traffic isn't
+   translated and they get native IPv6. It suits a prefix that rarely changes, because every new
+   prefix means new configs. There are two ways to do it:
+    - **NDP proxy (built 2026-12-23, off by default; ADR 0014, details below):** clients get
+      addresses from a slice of the LAN's own /64, and the host answers neighbor discovery for them.
+      It needs no router support.
+    - **Routed /64 (not built):** the router routes a separate /64 from the ISP's delegated prefix
+      to the host. This needs the ISP to delegate more than a /64 (for example, a /56) and the
+      router to accept an **IPv6** static route. Many consumer routers accept IPv4 static routes
+      only (§16).
 3. **IPv6 disabled.** Clients still get `::/0` in `AllowedIPs` (optional, on by default). IPv6
    traffic is then dropped inside the tunnel instead of leaking outside it.
+
+**Global IPv6 with the NDP proxy, as built:**
+
+- **The setting** is `global_ipv6`: a checkbox in Settings, `drawbridge server set
+  --global-ipv6=true|false`, and `PATCH /api/server`. Turning it on is refused, with the reason,
+  when the VPN has no IPv6 subnet or the uplink no usable prefix.
+- **Addresses.** `2001:db8:1234:5600:` (the uplink's /64) + `a1b2:c3d4:` (a random 32-bit tag, made
+  the first time it's turned on and never changed) + `0:23` (the client's host number, in its ULA's
+  digits). All of an installation's clients are in one /96, the *pool*. They're computed
+  (`internal/ipam/global.go`, `internal/model/global.go`) and never stored. A client's config lists
+  its current global address after its IPv4 address and ULA. DNS stays at the VPN addresses.
+- **Usable prefixes** (`lan.DetectGlobal`): an on-link /64 inside `2000::/3` on an interface with
+  the IPv6 default route, holding an address of the host's that is neither temporary nor deprecated.
+  With several, one that is stored is preferred, the most recent first. If the host's network can't
+  be read, the daemon keeps its last answer.
+- **Following the prefix** (`Service.FollowGlobalPrefix`, on each 30-second tick). A new prefix is
+  adopted once the current one has been unusable, and the new one usable, for 5 minutes
+  (`serve --global-prefix-settle`). The wait is in memory, so a restart starts it over, and adoption
+  waits while a settings change is on probation. It's the event `server.global_prefix_changed`. With
+  no usable prefix at all, nothing changes in the database. `tunnel up` only reads.
+- **Former prefixes.** The current one and at most 8 former ones are kept. A client's peer allows
+  its address in each, and former pools are masqueraded, so a client on an old config keeps IPv6
+  through NAT66. Turning the setting off makes every pool a former one. While the uplink lacks the
+  current prefix (early in boot, say), the current pool is masqueraded too, and has no proxy
+  entries.
+- **Inbound.** Connections from outside the VPN are dropped unless the client allows them
+  (`inbound_ipv6`; the client's page, `client inbound NAME allow|block`, `PATCH
+  /api/clients/{id}`; the events `client.inbound_allowed` and `client.inbound_blocked`), and only at
+  its current address. Blocking stops new connections, and open ones last until they end or the
+  client is paused.
+- **Everything that names a client's address** follows: AdGuard Home's name sync and the DNS log use
+  the global addresses too, former ones included (§6.3).
 
 ### 5.3 Firewall and NAT (nftables)
 
@@ -357,6 +400,10 @@ table inet drawbridge {
     type ipv6_addr; flags interval
     elements = { fe80::/10, 2001:db8:1234:5600::/64, fd3a:5c1e:92b0:1::/64 }
   }
+  set inbound_allowed6 {                            # clients that accept connections (§5.2)
+    type ipv6_addr; flags interval
+    elements = { 2001:db8:1234:5600:a1b2:c3d4:0:23/128 }
+  }
   chain input {
     type filter hook input priority filter; policy accept;
     iif "lo" accept
@@ -365,6 +412,8 @@ table inet drawbridge {
   }
   chain forward {
     type filter hook forward priority filter; policy accept;
+    # global IPv6: only replies get in, to the current pool and a former one
+    iifname != "wg0" oifname "wg0" ip6 daddr { 2001:db8:1234:5600:a1b2:c3d4::/96, 2001:db8:ffff:1:a1b2:c3d4::/96 } ip6 daddr != @inbound_allowed6 ct state != { established, related } drop
     iifname "wg0" oifname "wg0" drop                  # client isolation (toggle)
     # per-client policies, e.g., "internet only" (M6):
     # iifname "wg0" ip saddr @internet_only4 ip daddr @private4 drop
@@ -378,18 +427,27 @@ table inet drawbridge {
     type nat hook postrouting priority srcnat; policy accept;
     ip saddr 10.8.0.0/24 oifname != "wg0" masquerade
     ip6 saddr fd3a:5c1e:92b0:1::/64 oifname != "wg0" masquerade   # NAT66 mode
+    # global IPv6: the current pool leaves by its own uplink untranslated; a former one never does
+    ip6 saddr 2001:db8:1234:5600:a1b2:c3d4::/96 oifname != { "wg0", "eth0" } masquerade
+    ip6 saddr 2001:db8:ffff:1:a1b2:c3d4::/96 oifname != "wg0" masquerade
   }
 }
 ```
+
+The `inbound_allowed6` set and the lines marked "global IPv6" are there only once that setting has
+been turned on (§5.2); after it's turned off, every pool is a former one and the set is empty. Until
+then, the table is what it was before the feature existed.
 
 NAT masquerades the VPN subnets on every interface except the tunnel. That covers whichever
 interface is the uplink (Ethernet or Wi-Fi) without detecting it, and the home LAN too, whose
 devices have no route back to the VPN subnets.
 
-The admin sets hold the LAN's subnets as detected at each reconcile (every 30 s), so a new
-IPv6 prefix from the router is admitted within half a minute, and the always-allowed loopback and
-link-local ranges. `tunnel down` deletes the whole table, admin chain included; while the tunnel
-is stopped, the app's own allowlist is the only layer (§6.5).
+The admin sets hold the LAN's subnets as detected at each reconcile (every 30 s), so a new IPv6
+prefix from the router is admitted within half a minute, and the always-allowed loopback and
+link-local ranges. **No global IPv6 pool is ever added to them.** The current pool is inside the
+LAN's /64, which is there already, and a former prefix may belong to another of the ISP's customers
+by now (ADR 0014). `tunnel down` deletes the whole table, admin chain included; while the tunnel is
+stopped, the app's own allowlist is the only layer (§6.5).
 
 In nftables, an `accept` in one table can't override a `drop` in another. For that reason,
 Drawbridge adds only **restrictive rules and NAT**. It never tries to "open" the host firewall.
@@ -424,6 +482,10 @@ changes.
 ### 5.5 Host prerequisites (handled by the installer and verified by `doctor`)
 
 - **Forwarding sysctls** for IPv4 and IPv6.
+- **`net.ipv6.conf.all.proxy_ndp = 1`**, in the same file (`/usr/lib/sysctl.d/90-drawbridge.conf`),
+  for global IPv6 (§5.2). The units can't write sysctls (`ProtectKernelTunables=yes`), so the
+  package sets it for everyone. It does nothing until there are proxy entries, which Drawbridge adds
+  only while the setting is on.
 - **Router Advertisements.** Enabling IPv6 forwarding makes the kernel **ignore RAs** on
   interfaces where `accept_ra=1`. A host that relies on kernel SLAAC (ifupdown) would lose its
   own IPv6 address and default route.
@@ -553,7 +615,7 @@ safe apply (§4.3).
   warning, because every client must re-import its config). *Rotating the key is built
   (2026-10-04); see "Rotating the server's key" below.*
 - **Addressing:** IPv4 CIDR and server address; IPv6 on or off, its CIDR and server address, and
-  the mode (NAT66 or routed).
+  the mode (NAT66, or global IPv6, which is built: §5.2).
 - **Routing and firewall:** uplink interface (auto or manual), NAT on or off for each family,
   client isolation, and MSS clamping.
 - **Defaults for new clients:** DNS, AllowedIPs preset, MTU, keepalive, PSK on or off, and
@@ -670,11 +732,13 @@ AdGuard Home in particular gets an optional integration (below).
       renamed, or deleted or the connection changes, and every five minutes, so an AdGuard Home that
       was down, or a name the admin deleted there, catches up. *Sync Now* runs a pass at once.
         - **Drawbridge changes only the clients it made**, which are the ones it has a record of
-          (§7), and a client whose name and addresses are exactly a Drawbridge client's, which it
-          adopts without a write (a restored database, say). It never edits or deletes any other
-          persistent client. A client of the admin's that has the name or an address a Drawbridge
-          client wants is a *conflict*: shown in Settings and on the dashboard, once in the event
-          log, and settled by the admin in AdGuard Home. The next pass notices.
+          (§7), and an entry with a Drawbridge client's name whose addresses are both of its VPN
+          addresses and any of its own global ones, and nothing else, which it adopts (a restored
+          database, say). An exact match takes no write, and missing global addresses are added
+          afterward. It never edits or deletes any other persistent client. A client of the admin's
+          that has the name or an address a Drawbridge client wants is a *conflict*: shown in
+          Settings and on the dashboard, once in the event log, and settled by the admin in AdGuard
+          Home. The next pass notices.
         - **A client is added with AdGuard Home's global settings on**, or it isn't ad-blocked. A
           rename or an address change reads the client back and changes only the name and the
           addresses, so the admin's tags, upstreams, settings, and added identifiers (a MAC address)
@@ -1065,6 +1129,9 @@ stateDiagram-v2
   pass, warn, or fail with a fix hint, or skip when the daemon can't read what the check needs:
     - The tunnel is up, and the kernel module is loaded.
     - Forwarding sysctls set, and `accept_ra` correct.
+    - Global IPv6 (skipped while it's off): `proxy_ndp` is on (a failure if not), the uplink has a
+      usable address in the current prefix, and no client's config is outdated while a former prefix
+      is kept (warnings).
     - Uplink interface detected.
     - VPN subnets don't overlap the LAN, and the LAN holds no public IPv4 range of more than four
       addresses (a warning: see §6.5).
@@ -1247,12 +1314,16 @@ server              (singleton) iface, listen_port, endpoint_host, endpoint_port
                     ipv4_cidr, ipv4_addr, ipv6_enabled, ipv6_cidr, ipv6_addr, ipv6_mode,
                     uplink_iface NULL(auto), nat4, nat6, client_isolation, mss_clamp,
                     default_dns JSON, default_allowed_ips JSON, default_keepalive,
-                    default_mtu, store_client_keys, admin_allowed JSON, revision, updated_at
+                    default_mtu, store_client_keys, admin_allowed JSON,
+                    global_ipv6 (0), global_ipv6_tag (0 until it's first on),
+                    global_ipv6_prefixes JSON (the current one, then up to 8 former ones;
+                    schema 12), revision, updated_at
 clients             id (uuid), name UNIQUE, notes, enabled, ipv4 UNIQUE, ipv6 UNIQUE,
                     public_key UNIQUE, private_key_enc NULL, psk_enc NULL,
                     allowed_ips JSON NULL, routed_subnets JSON, dns JSON NULL,
                     mtu NULL, keepalive NULL, endpoint_override NULL,
                     access_policy, expires_at NULL, paused_until NULL,
+                    inbound_ipv6 (0; schema 12. Global addresses are computed, never stored),
                     delivered_hash ('' until a config is handed out), delivered_at NULL,
                     created_at, updated_at
 client_sessions     id, client_id, started_at, ended_at NULL, endpoint,
@@ -1320,7 +1391,7 @@ GET    /api/auth/tokens                  POST /api/auth/tokens   DELETE /api/aut
                                          read-only API tokens (§6.5). Making one takes the
                                          password again, and shows the secret once
 
-GET    /api/server                       PATCH /api/server    (settings)
+GET    /api/server                       PATCH /api/server    (settings; global_ipv6 too)
 GET    /api/server/status                tunnel up or down, client counts (M3)
 GET    /api/server/apply                 is a settings change waiting to be kept? (M5; built)
 POST   /api/server/apply/confirm         keep it                           (M5; built)
@@ -1330,7 +1401,8 @@ POST   /api/server/rotate-key            a new server key pair; waits to be kept
 GET    /api/server/dns-check             asks the VPN addresses for DNS; which ones answer
 
 GET    /api/clients                      POST /api/clients
-GET    /api/clients/{id}                 PATCH /api/clients/{id} (rename)   DELETE /api/clients/{id}
+GET    /api/clients/{id}                 PATCH /api/clients/{id} (rename, inbound_ipv6)
+                                         DELETE /api/clients/{id}
 POST   /api/clients/{id}/pause           POST /api/clients/{id}/resume
 POST   /api/clients/{id}/rotate-keys     new keys; the old config stops working   (M5; built)
 GET    /api/clients/{id}/config          text/plain; attachment
@@ -1389,7 +1461,7 @@ can be added later (i18n).
 | **Login** | Username and password; then, for an account with 2FA on, a second step that asks for the code from the authenticator app (or a recovery code). 2FA is turned on and off on the Account page, which also has the password, sessions, and API tokens |
 | **Dashboard** | Server card (up/down, endpoint, public key, port, addresses), client counts (total / online / paused / outdated), client list sortable by name or status (each connected client's endpoint address, session and total traffic), bandwidth chart, recent events, diagnostics warnings. Each box opens its page when it's clicked, and its outline turns blue under the pointer: the counts open the client list (filtered by state), Bandwidth opens Charts, Server opens the settings, and Clients opens the client list. A click on a link, button, or control inside a box does its own thing, and dragging over a box's text selects it without leaving (a double-click on a word leaves on its first click). The headings are links too, for the keyboard |
 | **Clients** | Searchable, filterable list, sortable by name, status, last handshake, or IP address: status dot, name, addresses, last handshake, endpoint, RX/TX, pause toggle, and quick actions (QR, download, edit, delete) |
-| **Client detail** | Overview, config and QR, bandwidth and cumulative charts, session history, recent DNS queries (from AdGuard Home, when its integration is on), and events. Pause (or Resume), Rename, and Delete are buttons at the top: Rename opens a dialog like Add Client's, and Delete asks to confirm in one. An "Advanced" edit section and rotating keys are planned. |
+| **Client detail** | Overview, config and QR, bandwidth and cumulative charts, session history, recent DNS queries (from AdGuard Home, when its integration is on), and events. With global IPv6 on, it shows the client's public address and the switch that lets connections in. Pause (or Resume), Rename, and Delete are buttons at the top: Rename opens a dialog like Add Client's, and Delete asks to confirm in one. An "Advanced" edit section and rotating keys are planned. |
 | **Charts** | Received, Sent, Cumulative Received, and Cumulative Sent charts, stacked at the dashboard chart's width, with a line per client, a range control, a legend, and a tooltip that follows the cursor (§6.4) |
 | **Server settings** | The sections from §6.2, each marked with its impact. Below them, the AdGuard Home connection (address, username, password, and Test, Save, and Remove buttons), a form of its own because it's a different part of the API (§6.3) |
 | **DNS** | Presets and custom resolvers, search domains, AdGuard Home connection (address, account, test button, sync status) |
@@ -1670,7 +1742,7 @@ package does once it's installed (above).
 | Level | What | Where |
 |---|---|---|
 | Unit | IPAM (IPv4 and IPv6, exhaustion, re-addressing), validation, client config and nft rendering (golden files), session state machine (simulated clocks), traffic downsampling and counter resets, crypto helpers | `go test`, every push |
-| Integration | Real kernel WireGuard in **network namespaces**: server netns + client netns + an "internet" netns. Covers handshake over IPv4 and IPv6 endpoints, full-tunnel traffic for both families, NAT44 and NAT66, pause/resume, drift correction, `tunnel up/down`, and the admin port: reachable through the tunnel and from the LAN, dropped from the internet | CI's "Integration" job, on a GitHub-hosted Ubuntu VM (root through sudo; the job loads the modules). A self-hosted runner that meets docs/MANUAL_CHECKLIST.md §4 could run it too, but only on a private repo: in a public one it would run code from forks' pull requests |
+| Integration | Real kernel WireGuard in **network namespaces**: server netns + client netns + an "internet" netns. Covers handshake over IPv4 and IPv6 endpoints, full-tunnel traffic for both families, NAT44 and NAT66, pause/resume, drift correction, `tunnel up/down`, the admin port (reachable through the tunnel and from the LAN, dropped from the internet), and global IPv6 (a client's own address seen outside, inbound blocked until allowed, proxy entries after a link flap, a pause, and a new prefix, and old configs through NAT66) | CI's "Integration" job, on a GitHub-hosted Ubuntu VM (root through sudo; the job loads the modules). A self-hosted runner that meets docs/MANUAL_CHECKLIST.md §4 could run it too, but only on a private repo: in a public one it would run code from forks' pull requests |
 | API | Auth flows, CSRF, rate limiting, permission errors, the full client lifecycle | `go test` with `httptest` and a **fake WireGuard backend** |
 | AdGuard Home client | Name sync (add, rename, delete, retry after an outage) and query log parsing | `go test` against a fake `/control` server; checked against a real AdGuard Home before each release |
 | Frontend | Component tests | Vitest |
@@ -1742,7 +1814,7 @@ drawbridge/                repository root
 ├── docs/
 │   ├── user_docs/         the site, for the end user: index.md, getting-started.md, guides/
 │   ├── PLAN.md            this document
-│   ├── adr/               architecture decision records (D1–D13)
+│   ├── adr/               architecture decision records (D1–D14)
 │   ├── MANUAL_CHECKLIST.md  what has actually run on real hardware
 │   ├── REQUIREMENTS.md    what the host and network need, and known roadblocks
 │   ├── releasing.md       the maintainer's guide to cutting a release
@@ -1870,7 +1942,8 @@ Each milestone ends in a usable, tested state.
 
 - One-time links, client expiry, and timed pause.
 - Per-client access policies (internet-only / LAN / custom destinations).
-- Routed GUA IPv6 and NDP proxy, and routed IPv4 mode.
+- Global IPv6 for clients. *Built with the NDP proxy (2026-12-23, §5.2).* A routed /64 and routed
+  IPv4 mode aren't.
 - ACME DNS-01 certificates. (A built-in DDNS updater isn't planned: existing clients such as
   ddclient, or a router's built-in one, already cover it.)
 - AdGuard Home extras: a per-client ad-blocking switch and client hostnames (DNS rewrites).
@@ -1889,7 +1962,7 @@ Each milestone ends in a usable, tested state.
 | Client logging (connections, traffic, admin audit, DNS queries) | Basic in M3, full in M4 (including DNS queries from AdGuard Home), flow logs in M6 |
 | Server settings: FQDN, IPs/subnets, port, MTU | M3; safe apply in M5 (built) |
 | DNS settings (global and per client) | M3 (AdGuard Home as the default); name sync in M4 |
-| IPv4 + IPv6 (endpoint and tunnel) | M1 (NAT66); routed IPv6 in M6 |
+| IPv4 + IPv6 (endpoint and tunnel) | M1 (NAT66); global IPv6 by NDP proxy built ahead of M6; a routed /64 in M6 |
 | Native install (no Docker) | M3 (`.deb`), polished in M5 |
 
 ---
@@ -1913,7 +1986,7 @@ Each milestone ends in a usable, tested state.
 | SD card wear from logging | Batched writes, downsampling, retention limits, and a write budget test. An SSD is recommended where available |
 | No battery-backed clock, so the time is wrong at boot | timesyncd check in diagnostics. TOTP allows ±1 time step |
 | Leaked private keys | At-rest encryption, strict permissions, optional "don't store" mode, encrypted backups |
-| Lower IPv6 preference with ULA + NAT66 | Documented behavior; routed GUA mode in M6 |
+| Lower IPv6 preference with ULA + NAT66 | Global IPv6 (§5.2) gives clients public addresses; otherwise it's documented behavior |
 | A bad release reaches users, and a downgrade isn't possible once a migration has run | A release is a draft until the maintainer has installed its own files, fresh and as an upgrade, on real hardware. Tags and published files are never replaced, and the fix is the next version (§11.1) |
 | Scope creep | Milestones with exit criteria. M6 items are optional and independent |
 
@@ -1926,7 +1999,7 @@ Each milestone ends in a usable, tested state.
 | Question | Answer | Effect on the plan |
 |---|---|---|
 | Stack | Go + Svelte | D1 and D2 confirmed |
-| Network defaults | NAT44 and NAT66 | They work with any ISP and router. Routed IPv4 and routed IPv6 are later options (§5.2, §5.3) |
+| Network defaults | NAT44 and NAT66 | They work with any ISP and router. Global IPv6 by NDP proxy is a setting (D14, §5.2). Routed IPv4 and a routed IPv6 /64 are later options (§5.2, §5.3) |
 | Dynamic DNS | Not built in | Existing clients (ddclient, or a router's built-in one) cover it. Diagnostics check where the endpoint's records point (§5.6) |
 | Admin UI exposure | Home network and VPN only, never the internet; plus extra private-range sources the admin adds, such as a Tailscale tailnet | D11: enforced in the app and in nftables (§5.3, §6.5) |
 | DNS | Public resolvers by default; a resolver on the host (such as AdGuard Home) at the server's VPN addresses when a check finds one answering | D12: the wizard offers the host's resolver only when it works, and there's optional AdGuard Home name sync and per-client DNS logs (§6.3) |
@@ -1942,13 +2015,15 @@ Each milestone ends in a usable, tested state.
 | Docs versions | `dev` from `main`, and one version for each released minor (`v0.1`), with `latest` on the highest version. Publishing a final release starts it, and a pre-release publishes nothing | Readers get the docs that match the release they installed, and what `main` says about unreleased work stays labeled `dev`. mike commits each version to the `gh-pages` branch, so that branch is the Pages source and an address has a version in front of it (ADR 0013, amended 2026-10-09) |
 | Client private keys | Stored on the server (default) | Configs can be downloaded again at any time |
 | Flow logging | Off (default) | A DNS resolver's query log, such as AdGuard Home's, covers what each client looked up |
+| Global IPv6 for clients | By proxying neighbor discovery on the LAN's /64, off by default, with inbound blocked per client. The daemon follows a new prefix after 5 minutes and keeps 8 former ones working through NAT66. Without its firewall rules, no client is answered for | D14 and ADR 0014: it needs nothing from the router, where a routed /64 does. Inbound from the LAN is blocked by default too, as it was before. It isn't on safe apply, because the VPN's own addresses work either way (§5.2, §5.3, 2026-12-23) |
 | IPv6 endpoint | Supported when the router allows inbound UDP 51820 to the host's stable address | Verified on the reference platform with a real client (docs/MANUAL_CHECKLIST.md §2, 2026-09-28) |
 
 ### Still open
 
-1. **Routed IPv6 (M6):** it depends on the router accepting IPv6 static routes and on the prefix
-   size the ISP delegates, both of which vary by network. The design picks between a routed /64
-   and the NDP proxy (§5.2) based on what the network supports.
+1. **A routed /64 (M6):** global IPv6 is built with the NDP proxy (§5.2, D14), which has yet to run
+   with a real client and router (docs/MANUAL_CHECKLIST.md §21). Whether to add a routed /64 beside
+   it is open. It depends on the router accepting IPv6 static routes and on the prefix size the ISP
+   delegates, both of which vary by network.
 2. **Whether the doctor compares the A record with the public IPv4 address (§5.6).** Learning the
    current public address takes a request to a third party (a "what's my IP" service), which is
    the only outside lookup the daemon would make, from a project that otherwise stays local. What
