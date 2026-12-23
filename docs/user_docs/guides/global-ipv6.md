@@ -22,7 +22,8 @@ A client keeps its private VPN addresses too, so its DNS server and the web UI s
 - **Public IPv6 at home.** The host's network connection needs a public address in a `/64`, which is
   the size a home network usually gets. `ip -6 addr show scope global` on the host shows it: look
   for an address that starts with `2` or `3`, ends in `/64`, and isn't marked `temporary` or
-  `deprecated`.
+  `deprecated`. It has to be on the connection the host reaches the IPv6 internet through, the one
+  named after `dev` in `ip -6 route show default`.
 - **A prefix that rarely changes.** The prefix is the first half of the address, and your internet
   provider assigns it. If yours changes often, you'll be handing out new configs often, and this
   setting isn't a good fit.
@@ -53,9 +54,10 @@ clients look like the host. Leave it off if that matters more to you than what i
 
 ## Letting Connections In
 
-Nothing outside the VPN can open a connection to a client until you allow it, and that includes the
-devices on your home network. To allow it, open the client's page and check **Allow Inbound
-Connections**, or run:
+Nothing outside the VPN can open a connection to a client's public address until you allow it, and
+that includes the devices on your home network. The block and the switch cover the public address
+only, not the client's private VPN addresses, which work as they did before. To allow connections,
+open the client's page and check **Allow Inbound Connections**, or run:
 
 ```bash
 sudo drawbridge client inbound laptop allow
@@ -76,12 +78,13 @@ Connections between clients follow **Client isolation**, not this switch.
 
 If your provider gives you a new prefix, Drawbridge waits until the old one has been gone, and the
 new one there, for 5 minutes. Then it moves every client's address to the new prefix, and records
-"Adopted a new IPv6 prefix" in the [log](logs.md). Clients show as **outdated** again, so give each
-one its new config.
+"Adopted a new IPv6 prefix" in the [log](logs.md). Clients that were handed a config show as
+**outdated** again, so give each one its new config.
 
 Until a client has it, its old config keeps working: its IPv6 traffic shares the host's address, and
-nobody can connect to it. Drawbridge remembers 8 former prefixes. A client whose config is older
-than that loses IPv6 until it has a new one, but its IPv4 still works.
+nothing outside the VPN can open a connection to its old public address. Drawbridge remembers 8
+former prefixes. A client whose config is older than that loses IPv6 until it has a new one, but its
+IPv4 still works.
 
 If your provider goes back to a prefix you had before, clients get the same addresses they had
 under it.
@@ -89,9 +92,10 @@ under it.
 ## Turning It Off
 
 Uncheck **Global IPv6** in Settings, or run `sudo drawbridge server set --global-ipv6=false`.
-Clients go back to sharing the host's address, and nobody outside the VPN can connect to them. The
-configs you handed out keep working, and show as **outdated** until you give out new ones. If you
-turn it on again under the same prefix, every client gets its old address back.
+Clients go back to sharing the host's address, and nothing outside the VPN can open a connection to
+the public addresses they had. The configs you handed out keep working. A client that got its config
+while the setting was on shows as **outdated** until you give it a new one. If you turn the setting
+on again under the same prefix, every client gets its old address back.
 
 ## If It Doesn't Work
 
@@ -100,5 +104,9 @@ turn it on again under the same prefix, every client gets its old address back.
   clients share its address until that's put right.
 - **IPv6 stopped working, but IPv4 is fine.** Run the doctor, and check that the host itself has
   IPv6: `ping -6 example.com`.
+- **The doctor passes and the host has IPv6, but clients with their new config don't.** Your network
+  may allow each device only its own addresses. A switch, a Wi-Fi access point, or a provider can do
+  that, and Drawbridge can't detect it. Turn Global IPv6 off: clients share the host's address
+  again, and their configs keep working.
 - **Nobody can connect to a client you allowed.** Check that the device is connected with its newest
   config, then its own firewall, then your router's.

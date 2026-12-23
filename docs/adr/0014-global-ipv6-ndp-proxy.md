@@ -34,8 +34,9 @@ Build proxy NDP, as one setting that is off by default (`global_ipv6`, `drawbrid
   one usable for 5 minutes (`serve --global-prefix-settle`). `tunnel up` only reads. Former pools
   keep their peers' `AllowedIPs` and are masqueraded, so a client on an old config stays online.
   Turning the setting off makes every pool a former one.
-- **Inbound is blocked by default**, from the LAN as well as the internet, with a switch for each
-  client (`inbound_ipv6`).
+- **Inbound to a client's global addresses is blocked by default**, from the LAN as well as the
+  internet, with a switch for each client (`inbound_ipv6`). The rule doesn't cover the client's VPN
+  addresses (IPv4 and ULA).
 
 ## Consequences
 
@@ -46,9 +47,9 @@ Build proxy NDP, as one setting that is off by default (`global_ipv6`, `drawbrid
   unless it's a reply or goes to a client that allows inbound.
 - **It fails closed.** If the firewall can't be applied, or the current pool's address can't be put
   on `wg0`, every proxy entry of ours is removed until a run succeeds: without the rules, an entry
-  would put a client on the internet unfiltered. Clients then have no IPv6 of their own, and no
-  client is exposed. It isn't instant, because a neighbor that has the address cached keeps using it
-  for a while. Neither failure stops the tunnel from being configured.
+  would put a client on the internet unfiltered. Clients then have no IPv6 of their own, and
+  none can be reached at its global address. It isn't instant, because a neighbor that has the
+  address cached keeps using it for a while. Neither failure stops the tunnel from being configured.
 - **Only entries with the installation's tag are Drawbridge's.** Any other proxy entry on the host
   stays.
 - **No pool joins the admin allowlist** (ADR 0011). The current one is inside the LAN's /64, which

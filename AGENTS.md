@@ -74,7 +74,7 @@ make version            # print version string for current HEAD
 make release-files      # build packages, SBOMs, install.sh, SHA256SUMS in dist/release/
 make test-release       # test release helper scripts (git; dpkg-deb for part)
 make test-install       # test scripts/install.sh against a fake release page (Debian dpkg)
-make test-integration   # kernel WireGuard tests in netns (root, or `unshare`: see CLAUDE.md)
+make test-integration   # kernel WireGuard tests in netns (root; without it, see CLAUDE.md)
 make test-upgrade       # upgrade test from older commits in test/integration/upgrade-from.txt
 make test-packaging     # real dpkg + fake systemctl (throwaway Debian container only)
 make docs               # docs unit tests, strict Zensical build into site/, list depth check

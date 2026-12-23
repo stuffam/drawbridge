@@ -39,12 +39,13 @@ between sections, aren't part of a release's notes.
 - **Global IPv6: public IPv6 addresses for clients.** With this setting on, each client gets an
   address of its own from your home network's range in place of sharing the host's, with nothing to
   change on the router. It's off by default, and it needs a public IPv6 `/64` on the host's network
-  connection and a prefix that rarely changes. Nothing outside the VPN can connect to a client
-  unless you allow it, one client at a time. If your prefix changes, Drawbridge follows it, and
-  clients keep IPv6 until you give them their new config. It's in Settings and on a client's page,
-  and in `drawbridge server set --global-ipv6=true` and `drawbridge client inbound NAME
-  allow|block`. It has passed the kernel tests, and hasn't run with a real client and router yet.
-  See the [Global IPv6 guide](https://stuffam.github.io/drawbridge/latest/guides/global-ipv6/).
+  connection and a prefix that rarely changes. Nothing outside the VPN can open a connection to a
+  client's public address unless you allow it, one client at a time. If your prefix changes,
+  Drawbridge follows it, and a client still on its old config keeps IPv6, through the host's
+  address. It's in Settings and on a client's page, and in `drawbridge server set
+  --global-ipv6=true` and `drawbridge client inbound NAME allow|block`. It has passed the kernel
+  tests, and hasn't run with a real client and router yet. See the [Global IPv6
+  guide](https://stuffam.github.io/drawbridge/latest/guides/global-ipv6/).
 - **A Global IPv6 check in `drawbridge doctor`**, its fourteenth. It's skipped while the setting is
   off.
 - **A page that says what went wrong.** When a page can't be loaded, the web UI shows what failed,

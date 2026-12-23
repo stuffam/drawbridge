@@ -91,7 +91,7 @@ and lets it in over IPv6. The kernel integration tests also run on Ubuntu 24.04 
 | D11 | Admin UI exposure | **Home network and VPN only** (decided), enforced both in the app and in nftables. The admin may add extra private-range sources, such as a Tailscale tailnet, as a setting (2026-09-26) | Anyone who controls the UI can reach the whole home network, so it must never face the internet. Two independent layers keep it off the internet even if one is misconfigured. |
 | D12 | Client DNS | **Public resolvers by default; a resolver on the host, such as AdGuard Home, when one answers on the VPN addresses** (decided; amended 2026-09-29); optional AdGuard Home integration syncs client names through its REST API (M4) | Ad-blocking and per-client DNS query logs for VPN clients, with no second resolver to run, on hosts that have one; a working default on hosts that don't. The setup wizard and Settings check the VPN addresses (`GET /api/server/dns-check`) and preselect the host only when it answers. |
 | D13 | Documentation site | **Zensical, built from `docs/user_docs/` and published to GitHub Pages by a workflow** (decided 2026-10-04; versioned with mike, amended 2026-10-09) | Readers who aren't contributors get navigation, search, and a stable URL, and the Markdown stays GitHub-flavored (a user doc's title comes from its front matter, so GitHub shows it without a heading). Zensical is the successor to Material for MkDocs, which is in maintenance mode. It's alpha, so its version is pinned and the build is strict on every pull request. The site keeps `dev` and a version for each released minor in the `gh-pages` branch, which is now the Pages source; ADR 0013 has the trade-offs. |
-| D14 | Global IPv6 for clients | **Addresses borrowed from the LAN's own /64, with the host proxying neighbor discovery for them** ([ADR 0014](adr/0014-global-ipv6-ndp-proxy.md), decided 2026-12-23); off by default, inbound blocked per client, NAT66 stays the default. A routed /64 isn't built | It works behind any router, where a routed /64 needs a larger delegation and a router that takes IPv6 static routes. Clients stop sharing the host's address, operating systems stop preferring IPv4, and the admin can let one client accept connections. A new prefix is followed, and old configs keep working through NAT66 (§5.2, §5.3). |
+| D14 | Global IPv6 for clients | **Addresses borrowed from the LAN's own /64, with the host proxying neighbor discovery for them** ([ADR 0014](adr/0014-global-ipv6-ndp-proxy.md), decided 2026-12-23); off by default, inbound to those addresses blocked per client, NAT66 stays the default. A routed /64 isn't built | It works behind any router, where a routed /64 needs a larger delegation and a router that takes IPv6 static routes. Clients stop sharing the host's address, operating systems stop preferring IPv4, and the admin can let one client accept connections. A new prefix is followed, and old configs keep working through NAT66 (§5.2, §5.3). |
 
 ---
 
@@ -376,11 +376,11 @@ safe apply, and every client config is then flagged as outdated (§6.1).
   through NAT66. Turning the setting off makes every pool a former one. While the uplink lacks the
   current prefix (early in boot, say), the current pool is masqueraded too, and has no proxy
   entries.
-- **Inbound.** Connections from outside the VPN are dropped unless the client allows them
-  (`inbound_ipv6`; the client's page, `client inbound NAME allow|block`, `PATCH
-  /api/clients/{id}`; the events `client.inbound_allowed` and `client.inbound_blocked`), and only at
-  its current address. Blocking stops new connections, and open ones last until they end or the
-  client is paused.
+- **Inbound.** Connections from outside the VPN to a client's global addresses are dropped unless
+  the client allows them (`inbound_ipv6`; the client's page, `client inbound NAME allow|block`,
+  `PATCH /api/clients/{id}`; the events `client.inbound_allowed` and `client.inbound_blocked`), and
+  only at its current address. Blocking stops new connections, and open ones last until they end or
+  the client is paused.
 - **Everything that names a client's address** follows: AdGuard Home's name sync and the DNS log use
   the global addresses too, former ones included (§6.3).
 
@@ -2015,7 +2015,7 @@ Each milestone ends in a usable, tested state.
 | Docs versions | `dev` from `main`, and one version for each released minor (`v0.1`), with `latest` on the highest version. Publishing a final release starts it, and a pre-release publishes nothing | Readers get the docs that match the release they installed, and what `main` says about unreleased work stays labeled `dev`. mike commits each version to the `gh-pages` branch, so that branch is the Pages source and an address has a version in front of it (ADR 0013, amended 2026-10-09) |
 | Client private keys | Stored on the server (default) | Configs can be downloaded again at any time |
 | Flow logging | Off (default) | A DNS resolver's query log, such as AdGuard Home's, covers what each client looked up |
-| Global IPv6 for clients | By proxying neighbor discovery on the LAN's /64, off by default, with inbound blocked per client. The daemon follows a new prefix after 5 minutes and keeps 8 former ones working through NAT66. Without its firewall rules, no client is answered for | D14 and ADR 0014: it needs nothing from the router, where a routed /64 does. Inbound from the LAN is blocked by default too, as it was before. It isn't on safe apply, because the VPN's own addresses work either way (§5.2, §5.3, 2026-12-23) |
+| Global IPv6 for clients | By proxying neighbor discovery on the LAN's /64, off by default, with inbound to a client's global address blocked until it's allowed for that client. The daemon follows a new prefix after 5 minutes and keeps 8 former ones working through NAT66. Without its firewall rules, no client is answered for | D14 and ADR 0014: it needs nothing from the router, where a routed /64 does. Inbound from the LAN to a global address is blocked by default too. It isn't on safe apply, because the VPN's own addresses work either way (§5.2, §5.3, 2026-12-23) |
 | IPv6 endpoint | Supported when the router allows inbound UDP 51820 to the host's stable address | Verified on the reference platform with a real client (docs/MANUAL_CHECKLIST.md §2, 2026-09-28) |
 
 ### Still open

@@ -539,13 +539,13 @@ These are the rules most likely to get silently broken.
   (`Settings.AdminSources`). The current one is inside the LAN's /64, which is admitted already. A
   former prefix may belong to another of the ISP's customers by now, so admitting it would open the
   admin UI to them. `TestPoolsAreNotAdminSources` checks.
-- **No proxy NDP entry without the rules that filter what it lets in.** When the
-  firewall can't be applied, or the current pool's address can't be put on `wg0`, the reconciler
-  wants no proxy NDP entry and removes ours until a run succeeds
-  (`TestFirewallFailureRemovesOurProxies`, `TestPoolAddressFailureLeavesTheTunnelUp`). `tunnel down`
-  removes the entries before the table. Inbound is off for every client until the admin allows it,
-  and turning it off stops new connections: the open ones pass as `established` until they end or
-  the client is paused.
+- **No proxy NDP entry without the rules that filter what it lets in.** When the firewall can't be
+  applied, or the current pool's address can't be put on `wg0`, the reconciler wants no proxy NDP
+  entry and removes ours until a run succeeds (`TestFirewallFailureRemovesOurProxies`,
+  `TestPoolAddressFailureLeavesTheTunnelUp`). `tunnel down` removes the entries before the table.
+  Inbound to its global address is off for every client until the admin allows it, and turning it
+  off stops new connections: the open ones pass as `established` until they end or the client is
+  paused.
 - **Only proxy NDP entries with this installation's tag are Drawbridge's** (`ipam.HasGlobalTag`), on
   any interface. Any other entry on the host is someone else's and stays
   (`TestForeignProxyEntriesStay`).
