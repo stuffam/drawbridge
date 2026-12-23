@@ -39,7 +39,11 @@ func (s *Service) Diagnose(ctx context.Context) ([]diag.Check, error) {
 		in.TunnelErr = err
 	}
 	if s.Rec != nil && s.Rec.Firewall != nil {
-		if state, err := s.Rec.FirewallState(ctx, st); err != nil {
+		clients, err := s.Store.Clients(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if state, err := s.Rec.FirewallState(ctx, st, clients); err != nil {
 			in.FirewallErr = err
 		} else {
 			// An unchecked table is one the daemon hasn't applied yet (it does at its first

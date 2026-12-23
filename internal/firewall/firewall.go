@@ -42,6 +42,18 @@ type Rules struct {
 	// AdminAllowed must be normalized (lan.Allowlist): nftables interval sets reject
 	// overlapping elements.
 	AdminAllowed []netip.Prefix
+
+	// GlobalPool holds the clients' current global IPv6 addresses. It's zero when global IPv6
+	// is off.
+	GlobalPool netip.Prefix
+	// GlobalUplink is the interface whose network GlobalPool is part of, so its traffic leaves
+	// there untranslated. It's "" while no uplink has the prefix: the pool is then masqueraded.
+	GlobalUplink string
+	// FormerPools are pools that clients' older configs still use. They're masqueraded.
+	FormerPools []netip.Prefix
+	// InboundAllowed are the addresses in GlobalPool that accept connections from outside the
+	// VPN. Every other address in a pool only gets replies.
+	InboundAllowed []netip.Addr
 }
 
 // Ruleset is a rendered table and its revision.
@@ -76,8 +88,23 @@ func Render(r Rules) Ruleset {
 		body.WriteString("\t}\n")
 	}
 
+	pools := r.pools()
+	if len(pools) > 0 {
+		allowed := make([]string, len(r.InboundAllowed))
+		for i, a := range r.InboundAllowed {
+			allowed[i] = netip.PrefixFrom(a, a.BitLen()).String()
+		}
+		writeSet(&body, "inbound_allowed6", "ipv6_addr", allowed)
+	}
+
 	body.WriteString("\tchain forward {\n")
 	body.WriteString("\t\ttype filter hook forward priority filter; policy accept;\n")
+	if len(pools) > 0 {
+		// A global address can be reached from the LAN and the internet, so a client only gets
+		// replies unless it's one that allows inbound connections.
+		fmt.Fprintf(&body, "\t\tiifname != %q oifname %q ip6 daddr { %s } ip6 daddr != @inbound_allowed6 ct state != { established, related } drop\n",
+			iface, iface, strings.Join(pools, ", "))
+	}
 	if r.ClientIsolation {
 		fmt.Fprintf(&body, "\t\tiifname %q oifname %q drop\n", iface, iface)
 	}
@@ -99,6 +126,15 @@ func Render(r Rules) Ruleset {
 	if r.IPv6.IsValid() {
 		fmt.Fprintf(&body, "\t\tip6 saddr %s oifname != %q masquerade\n", r.IPv6.Masked(), iface)
 	}
+	// Global addresses leave by their own uplink as they are. Nowhere else is there a route
+	// back to them.
+	for i, pool := range pools {
+		if i == 0 && r.GlobalPool.IsValid() && r.GlobalUplink != "" {
+			fmt.Fprintf(&body, "\t\tip6 saddr %s oifname != { %q, %q } masquerade\n", pool, iface, r.GlobalUplink)
+			continue
+		}
+		fmt.Fprintf(&body, "\t\tip6 saddr %s oifname != %q masquerade\n", pool, iface)
+	}
 	body.WriteString("\t}\n")
 
 	sum := sha256.Sum256([]byte(body.String()))
@@ -110,6 +146,18 @@ func Render(r Rules) Ruleset {
 	out.WriteString(body.String())
 	out.WriteString("}\n")
 	return Ruleset{Text: out.String(), Revision: rev}
+}
+
+// pools returns every global pool, the current one first when there is one.
+func (r Rules) pools() []string {
+	var pools []string
+	if r.GlobalPool.IsValid() {
+		pools = append(pools, r.GlobalPool.Masked().String())
+	}
+	for _, p := range r.FormerPools {
+		pools = append(pools, p.Masked().String())
+	}
+	return pools
 }
 
 // writeSet writes an interval set of prefixes. An empty set is valid, and matches

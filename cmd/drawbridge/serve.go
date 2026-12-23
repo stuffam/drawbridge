@@ -237,8 +237,13 @@ func openService(ctx context.Context, dbPath, secretPath string, fake bool, lanP
 		Log:       log,
 		AdminPort: model.AdminPort,
 		LAN:       lanPrefixes,
+		Global:    detectGlobal(log),
 	}
 	if fake {
+		// The fake uplink has a prefix, so global IPv6 can be tried on any machine.
+		rec.Global = func() []lan.GlobalPrefix {
+			return []lan.GlobalPrefix{{Interface: "eth0", Prefix: netip.MustParsePrefix("2001:db8:1234:5600::/64")}}
+		}
 		// The fake tunnel starts up, as drawbridge-tunnel.service would bring the real one.
 		if _, err := rec.Up(ctx); err != nil {
 			_ = st.Close()

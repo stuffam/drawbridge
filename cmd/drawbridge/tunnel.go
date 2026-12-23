@@ -81,6 +81,7 @@ func tunnelCmd(ctx context.Context, args []string, stderr io.Writer) int {
 		Log:       log,
 		AdminPort: model.AdminPort,
 		LAN:       detectLAN(log),
+		Global:    detectGlobal(log),
 	}
 	if err := runTunnel(ctx, sub, st, rec, log); err != nil {
 		log.Error("tunnel "+sub+" failed", "err", err)
@@ -127,6 +128,18 @@ func detectLAN(log *slog.Logger) func() []netip.Prefix {
 		ps, err := lan.Detect()
 		if err != nil {
 			log.Warn("can't detect the LAN's subnets", "err", err)
+		}
+		return ps
+	}
+}
+
+// detectGlobal returns the reconciler's lookup of the uplinks' public IPv6 prefixes. If they
+// can't be read, clients' global addresses are translated until the next try.
+func detectGlobal(log *slog.Logger) func() []lan.GlobalPrefix {
+	return func() []lan.GlobalPrefix {
+		ps, err := lan.DetectGlobal()
+		if err != nil {
+			log.Warn("can't detect the uplink's global IPv6 prefix", "err", err)
 		}
 		return ps
 	}

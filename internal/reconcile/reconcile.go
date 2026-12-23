@@ -1,6 +1,7 @@
 // Package reconcile applies the database's desired state to the kernel: the WireGuard
-// interface, its peers and addresses, and the nftables table (docs/PLAN.md §4.3,
-// ADR 0004). It's idempotent: running it again changes nothing unless something drifted.
+// interface, its peers and addresses, the clients' proxy NDP entries, and the nftables table
+// (docs/PLAN.md §4.3, ADR 0004). It's idempotent: running it again changes nothing unless
+// something drifted.
 package reconcile
 
 import (
@@ -15,6 +16,7 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"github.com/stuffam/drawbridge/internal/firewall"
+	"github.com/stuffam/drawbridge/internal/ipam"
 	"github.com/stuffam/drawbridge/internal/lan"
 	"github.com/stuffam/drawbridge/internal/model"
 	"github.com/stuffam/drawbridge/internal/wg"
@@ -51,6 +53,10 @@ type Reconciler struct {
 	// (nil for none).
 	AdminPort uint16
 	LAN       func() []netip.Prefix
+	// Global returns the public IPv6 prefixes the uplinks have now (nil for none). The one
+	// that is the settings' current prefix names the uplink that clients' global addresses are
+	// on. It's only called while global IPv6 is on.
+	Global func() []lan.GlobalPrefix
 
 	mu sync.Mutex
 }
@@ -77,7 +83,7 @@ func (r *Reconciler) Sync(ctx context.Context) (Result, error) {
 	return r.run(ctx, false)
 }
 
-// Down deletes the interface and the nftables table.
+// Down deletes the interface, the nftables table, and this installation's proxy entries.
 func (r *Reconciler) Down(ctx context.Context) error {
 	unlock, err := r.lock()
 	if err != nil {
@@ -88,7 +94,11 @@ func (r *Reconciler) Down(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return errors.Join(r.WG.Delete(s.Interface), r.Firewall.Remove(ctx))
+	// The entries go first, so the host stops answering for the clients while the firewall
+	// still filters what reaches them.
+	t := target{wg: r.WG, fw: r.Firewall}
+	proxyErr := syncProxies(t, s, nil, "", false, &Result{})
+	return errors.Join(proxyErr, r.WG.Delete(s.Interface), r.Firewall.Remove(ctx))
 }
 
 func (r *Reconciler) lock() (func(), error) {
@@ -175,18 +185,48 @@ func (r *Reconciler) runOn(ctx context.Context, create bool, t target) (Result, 
 
 	// The firewall goes first, so its rules exist before the interface comes up. A
 	// firewall failure doesn't stop the tunnel from being configured.
-	fwErr := r.syncFirewall(ctx, t, s, &res)
+	uplink := r.globalUplink(s)
+	fwErr := r.syncFirewall(ctx, t, r.ruleset(s, clients, uplink), &res)
 	wgErr := r.syncDevice(t, s, clients, dev, &res)
-	return res, errors.Join(fwErr, wgErr)
+	// A proxy entry makes a client reachable from outside the VPN, so none is added unless the
+	// rules that filter those connections are in place.
+	proxyErr := syncProxies(t, s, clients, uplink, fwErr == nil, &res)
+	return res, errors.Join(fwErr, wgErr, proxyErr)
 }
 
-func (r *Reconciler) ruleset(s model.Settings) firewall.Ruleset {
+// globalUplink returns the interface whose network has the settings' current global prefix,
+// and "" when global IPv6 is off or no uplink has the prefix (early in boot, say).
+func (r *Reconciler) globalUplink(s model.Settings) string {
+	if _, on := s.GlobalPool(); !on || r.Global == nil {
+		return ""
+	}
+	for _, g := range r.Global() {
+		if g.Prefix == s.GlobalPrefixes[0] {
+			return g.Interface
+		}
+	}
+	return ""
+}
+
+func (r *Reconciler) ruleset(s model.Settings, clients []model.Client, uplink string) firewall.Ruleset {
 	rules := firewall.Rules{
 		Interface:       s.Interface,
 		IPv4:            s.IPv4,
 		IPv6:            s.IPv6,
 		ClientIsolation: s.ClientIsolation,
 		AdminPort:       r.AdminPort,
+		GlobalUplink:    uplink,
+		FormerPools:     s.FormerGlobalPools(),
+	}
+	if pool, on := s.GlobalPool(); on {
+		rules.GlobalPool = pool
+		for _, c := range clients {
+			if a, ok := s.GlobalAddr(c); ok && c.Enabled && c.InboundIPv6 {
+				rules.InboundAllowed = append(rules.InboundAllowed, a)
+			}
+		}
+		// The same clients always render the same text, whatever order they're read in.
+		slices.SortFunc(rules.InboundAllowed, netip.Addr.Compare)
 	}
 	if r.AdminPort != 0 {
 		var lanPrefixes []netip.Prefix
@@ -198,14 +238,13 @@ func (r *Reconciler) ruleset(s model.Settings) firewall.Ruleset {
 	return firewall.Render(rules)
 }
 
-// FirewallState compares the kernel's table with the ruleset for s, for the doctor. It reads,
-// and changes nothing.
-func (r *Reconciler) FirewallState(ctx context.Context, s model.Settings) (firewall.TableState, error) {
-	return r.Firewall.Check(ctx, r.ruleset(s))
+// FirewallState compares the kernel's table with the ruleset for s and clients, for the doctor.
+// It reads, and changes nothing.
+func (r *Reconciler) FirewallState(ctx context.Context, s model.Settings, clients []model.Client) (firewall.TableState, error) {
+	return r.Firewall.Check(ctx, r.ruleset(s, clients, r.globalUplink(s)))
 }
 
-func (r *Reconciler) syncFirewall(ctx context.Context, t target, s model.Settings, res *Result) error {
-	rs := r.ruleset(s)
+func (r *Reconciler) syncFirewall(ctx context.Context, t target, rs firewall.Ruleset, res *Result) error {
 	state, err := t.fw.Check(ctx, rs)
 	if err != nil {
 		return err
@@ -243,7 +282,7 @@ func (r *Reconciler) syncDevice(t target, s model.Settings, clients []model.Clie
 		res.Changes = append(res.Changes, fmt.Sprintf("set the listen port to %d", port))
 	}
 
-	peerChanges, peerLog := diffPeers(clients, dev.Peers)
+	peerChanges, peerLog := diffPeers(s, clients, dev.Peers)
 	if len(peerChanges) > 0 {
 		cfg.Peers = peerChanges
 		changed = true
@@ -284,6 +323,19 @@ func (r *Reconciler) syncAddrs(t target, s model.Settings, dev wg.Device, res *R
 	if srv.IPv6.IsValid() {
 		want = append(want, netip.PrefixFrom(srv.IPv6, s.IPv6.Bits()))
 	}
+	pools := s.FormerGlobalPools()
+	if pool, on := s.GlobalPool(); on {
+		pools = append(pools, pool)
+	}
+	for _, pool := range pools {
+		// The pool's route through the tunnel comes with the address, and beats the uplink's
+		// route to the /64 around it.
+		a, err := ipam.GlobalHost(pool, 1)
+		if err != nil {
+			return err
+		}
+		want = append(want, netip.PrefixFrom(a, pool.Bits()))
+	}
 	for _, a := range dev.Addrs {
 		if !slices.Contains(want, a) {
 			if err := t.wg.DelAddr(s.Interface, a); err != nil {
@@ -303,11 +355,59 @@ func (r *Reconciler) syncAddrs(t target, s model.Settings, dev wg.Device, res *R
 	return nil
 }
 
+// syncProxies makes the host answer neighbor solicitations on the uplink for each enabled
+// client's current global address, and for no other address with this installation's tag, on any
+// interface. Entries without the tag are someone else's and stay. Unwanted entries go whatever
+// else failed; missing ones are added only when add is true.
+func syncProxies(t target, s model.Settings, clients []model.Client, uplink string, add bool, res *Result) error {
+	if s.GlobalTag == 0 {
+		return nil
+	}
+	have, err := t.wg.Proxies()
+	if err != nil {
+		return fmt.Errorf("reading the proxy entries: %w", err)
+	}
+	var want []wg.Proxy
+	if uplink != "" {
+		for _, c := range clients {
+			if a, ok := s.GlobalAddr(c); ok && c.Enabled {
+				want = append(want, wg.Proxy{Interface: uplink, Addr: a})
+			}
+		}
+	}
+	// One entry's failure doesn't stop the others.
+	var errs []error
+	for _, p := range have {
+		if !ipam.HasGlobalTag(p.Addr, s.GlobalTag) || slices.Contains(want, p) {
+			continue
+		}
+		if err := t.wg.DelProxy(p); err != nil {
+			errs = append(errs, fmt.Errorf("removing proxy entry %s on %s: %w", p.Addr, p.Interface, err))
+			continue
+		}
+		res.Changes = append(res.Changes, fmt.Sprintf("removed proxy entry %s on %s", p.Addr, p.Interface))
+	}
+	if !add {
+		return errors.Join(errs...)
+	}
+	for _, p := range want {
+		if slices.Contains(have, p) {
+			continue
+		}
+		if err := t.wg.AddProxy(p); err != nil {
+			errs = append(errs, fmt.Errorf("adding proxy entry %s on %s: %w", p.Addr, p.Interface, err))
+			continue
+		}
+		res.Changes = append(res.Changes, fmt.Sprintf("added proxy entry %s on %s", p.Addr, p.Interface))
+	}
+	return errors.Join(errs...)
+}
+
 // diffPeers returns the peer changes that turn current into the enabled clients, and a
 // log line for each. Paused clients have no peer at all, so they can't complete a
 // handshake (docs/PLAN.md §6.1). Unchanged peers aren't touched, so they keep their
 // sessions.
-func diffPeers(clients []model.Client, current []wg.Peer) ([]wgtypes.PeerConfig, []string) {
+func diffPeers(s model.Settings, clients []model.Client, current []wg.Peer) ([]wgtypes.PeerConfig, []string) {
 	want := map[wgtypes.Key]model.Client{}
 	for _, c := range clients {
 		if c.Enabled {
@@ -332,7 +432,7 @@ func diffPeers(clients []model.Client, current []wg.Peer) ([]wgtypes.PeerConfig,
 			continue
 		}
 		p, exists := have[c.PublicKey]
-		allowed := c.AllowedIPs()
+		allowed := s.PeerIPs(c)
 		if exists && p.PresharedKey == c.PresharedKey && samePrefixes(p.AllowedIPs, allowed) {
 			continue
 		}
