@@ -132,6 +132,8 @@ func (dryWG) SetMTU(string, int) error               { return nil }
 func (dryWG) AddAddr(string, netip.Prefix) error     { return nil }
 func (dryWG) DelAddr(string, netip.Prefix) error     { return nil }
 func (dryWG) SetUp(string) error                     { return nil }
+func (dryWG) AddProxy(wg.Proxy) error                { return nil }
+func (dryWG) DelProxy(wg.Proxy) error                { return nil }
 
 // dryFirewall checks the real table and applies nothing.
 type dryFirewall struct{ Firewall }

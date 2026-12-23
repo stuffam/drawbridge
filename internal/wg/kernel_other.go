@@ -45,3 +45,12 @@ func (k *Kernel) DelAddr(string, netip.Prefix) error { return errUnsupported }
 
 // SetUp reports that the kernel backend needs Linux.
 func (k *Kernel) SetUp(string) error { return errUnsupported }
+
+// Proxies reports that the kernel backend needs Linux.
+func (k *Kernel) Proxies() ([]Proxy, error) { return nil, errUnsupported }
+
+// AddProxy reports that the kernel backend needs Linux.
+func (k *Kernel) AddProxy(Proxy) error { return errUnsupported }
+
+// DelProxy reports that the kernel backend needs Linux.
+func (k *Kernel) DelProxy(Proxy) error { return errUnsupported }

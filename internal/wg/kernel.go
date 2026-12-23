@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -187,4 +188,67 @@ func (k *Kernel) SetUp(name string) error {
 		return err
 	}
 	return k.nl.LinkSetUp(l)
+}
+
+// Proxies returns every IPv6 proxy entry.
+func (k *Kernel) Proxies() ([]Proxy, error) {
+	neighs, err := k.nl.NeighProxyList(0, netlink.FAMILY_V6)
+	if err != nil {
+		return nil, fmt.Errorf("listing proxy entries: %w", err)
+	}
+	var out []Proxy
+	for _, n := range neighs {
+		addr, ok := netip.AddrFromSlice(n.IP)
+		if !ok {
+			continue
+		}
+		l, err := k.nl.LinkByIndex(n.LinkIndex)
+		var notFound netlink.LinkNotFoundError
+		if errors.As(err, &notFound) {
+			continue // the interface, and its entries, went away
+		}
+		if err != nil {
+			return nil, fmt.Errorf("reading interface %d: %w", n.LinkIndex, err)
+		}
+		out = append(out, Proxy{Interface: l.Attrs().Name, Addr: addr})
+	}
+	slices.SortFunc(out, compareProxies)
+	return out, nil
+}
+
+func proxyNeigh(l netlink.Link, addr netip.Addr) *netlink.Neigh {
+	return &netlink.Neigh{
+		LinkIndex: l.Attrs().Index,
+		Family:    netlink.FAMILY_V6,
+		Flags:     netlink.NTF_PROXY,
+		IP:        addr.AsSlice(),
+	}
+}
+
+// AddProxy adds a proxy entry, or leaves the one that's there.
+func (k *Kernel) AddProxy(p Proxy) error {
+	l, err := k.nl.LinkByName(p.Interface)
+	if err == nil {
+		err = k.nl.NeighSet(proxyNeigh(l, p.Addr))
+	}
+	if err != nil {
+		return fmt.Errorf("adding the proxy entry for %s on %s: %w", p.Addr, p.Interface, err)
+	}
+	return nil
+}
+
+// DelProxy removes a proxy entry. An interface that's gone took its entries with it.
+func (k *Kernel) DelProxy(p Proxy) error {
+	l, err := k.nl.LinkByName(p.Interface)
+	var notFound netlink.LinkNotFoundError
+	if errors.As(err, &notFound) {
+		return nil
+	}
+	if err == nil {
+		err = k.nl.NeighDel(proxyNeigh(l, p.Addr))
+	}
+	if err != nil && !errors.Is(err, unix.ENOENT) {
+		return fmt.Errorf("deleting the proxy entry for %s on %s: %w", p.Addr, p.Interface, err)
+	}
+	return nil
 }

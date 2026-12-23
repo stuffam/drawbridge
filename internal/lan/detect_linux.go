@@ -28,6 +28,20 @@ func HostAddrs() ([]netip.Addr, error) {
 	return selectHostAddrs(selectLAN(routes, plainAddrs(addrs)), stableAddrs(addrs)), nil
 }
 
+// DetectGlobal reads the uplinks' public IPv6 /64s (see selectGlobal), sorted by
+// interface, then prefix.
+func DetectGlobal() ([]GlobalPrefix, error) {
+	routes, addrs, err := read()
+	if err != nil {
+		return nil, err
+	}
+	names, err := interfaceNames()
+	if err != nil {
+		return nil, err
+	}
+	return selectGlobal(routes, addrs, names), nil
+}
+
 // Read returns the host's network for the diagnostics: the default routes' interfaces by
 // name, the LAN, and every address with its flags.
 func Read() (Snapshot, error) {
@@ -35,15 +49,24 @@ func Read() (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
+	names, err := interfaceNames()
+	if err != nil {
+		return Snapshot{}, err
+	}
+	return snapshot(routes, addrs, names), nil
+}
+
+// interfaceNames maps every interface's index to its name.
+func interfaceNames() (map[int]string, error) {
 	ifaces, err := net.Interfaces()
 	if err != nil {
-		return Snapshot{}, fmt.Errorf("listing interfaces: %w", err)
+		return nil, fmt.Errorf("listing interfaces: %w", err)
 	}
 	names := make(map[int]string, len(ifaces))
 	for _, i := range ifaces {
 		names[i.Index] = i.Name
 	}
-	return snapshot(routes, addrs, names), nil
+	return names, nil
 }
 
 // read returns the main routing table and every interface's addresses, by link index.

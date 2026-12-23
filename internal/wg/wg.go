@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strings"
 	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
@@ -37,8 +38,22 @@ type Peer struct {
 	SendBytes     int64
 }
 
-// Backend reads and changes WireGuard interfaces. Kernel is the real one; Fake is for
-// tests.
+// Proxy is an IPv6 proxy NDP entry: the host answers neighbor solicitations for Addr on
+// Interface.
+type Proxy struct {
+	Interface string
+	Addr      netip.Addr
+}
+
+func compareProxies(a, b Proxy) int {
+	if c := strings.Compare(a.Interface, b.Interface); c != 0 {
+		return c
+	}
+	return a.Addr.Compare(b.Addr)
+}
+
+// Backend reads and changes WireGuard interfaces, and the proxy NDP entries that give
+// their peers addresses on the uplink's network. Kernel is the real one; Fake is for tests.
 type Backend interface {
 	// Device returns the interface's state, or ErrNoDevice.
 	Device(name string) (Device, error)
@@ -53,6 +68,13 @@ type Backend interface {
 	AddAddr(name string, addr netip.Prefix) error
 	DelAddr(name string, addr netip.Prefix) error
 	SetUp(name string) error
+	// Proxies returns every IPv6 proxy entry, on every interface, sorted by interface,
+	// then address.
+	Proxies() ([]Proxy, error)
+	// AddProxy adds a proxy entry. One that exists already isn't an error.
+	AddProxy(p Proxy) error
+	// DelProxy removes a proxy entry. A missing one isn't an error.
+	DelProxy(p Proxy) error
 }
 
 // IPNet converts a prefix to the net.IPNet that wgctrl and netlink use.

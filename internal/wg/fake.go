@@ -2,6 +2,7 @@ package wg
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"sync"
@@ -14,6 +15,7 @@ import (
 type Fake struct {
 	mu      sync.Mutex
 	devices map[string]*Device
+	proxies map[Proxy]bool
 	// Calls lists every changing call, such as "create wg0" or "configure wg0".
 	Calls []string
 	// Err, when set, is returned by the next changing call.
@@ -22,7 +24,7 @@ type Fake struct {
 
 // NewFake returns an empty Fake.
 func NewFake() *Fake {
-	return &Fake{devices: map[string]*Device{}}
+	return &Fake{devices: map[string]*Device{}, proxies: map[Proxy]bool{}}
 }
 
 func (f *Fake) record(call string) error {
@@ -193,6 +195,35 @@ func (f *Fake) SetUp(name string) error {
 		return err
 	}
 	d.Up = true
+	return nil
+}
+
+// Proxies returns the proxy entries, sorted.
+func (f *Fake) Proxies() ([]Proxy, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.SortedFunc(maps.Keys(f.proxies), compareProxies), nil
+}
+
+// AddProxy adds a proxy entry.
+func (f *Fake) AddProxy(p Proxy) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.record(fmt.Sprintf("proxy add %s %s", p.Interface, p.Addr)); err != nil {
+		return err
+	}
+	f.proxies[p] = true
+	return nil
+}
+
+// DelProxy removes a proxy entry.
+func (f *Fake) DelProxy(p Proxy) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.record(fmt.Sprintf("proxy del %s %s", p.Interface, p.Addr)); err != nil {
+		return err
+	}
+	delete(f.proxies, p)
 	return nil
 }
 

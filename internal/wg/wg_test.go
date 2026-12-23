@@ -1,8 +1,10 @@
 package wg
 
 import (
+	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 )
 
@@ -26,5 +28,35 @@ func TestPrefixUnmapsIPv4(t *testing.T) {
 	}
 	if _, ok := Prefix(net.IPNet{}); ok {
 		t.Fatal("an empty IPNet converted")
+	}
+}
+
+func TestFakeProxies(t *testing.T) {
+	f := NewFake()
+	p := Proxy{Interface: "eth0", Addr: netip.MustParseAddr("2001:db8::1:2")}
+	for range 2 {
+		if err := f.AddProxy(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := f.Proxies()
+	if err != nil || !slices.Equal(got, []Proxy{p}) {
+		t.Fatalf("Proxies = %v, %v; want one %v", got, err, p)
+	}
+	for range 2 {
+		if err := f.DelProxy(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := f.Proxies(); err != nil || len(got) != 0 {
+		t.Fatalf("Proxies after deleting = %v, %v; want none", got, err)
+	}
+
+	f.Err = errors.New("boom")
+	if err := f.AddProxy(p); err == nil {
+		t.Fatal("AddProxy ignored the injected error")
+	}
+	if got, _ := f.Proxies(); len(got) != 0 {
+		t.Fatalf("a failed AddProxy left %v", got)
 	}
 }

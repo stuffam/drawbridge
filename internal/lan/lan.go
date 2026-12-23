@@ -11,6 +11,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/stuffam/drawbridge/internal/ipam"
+	"github.com/stuffam/drawbridge/internal/model"
 )
 
 // Always-allowed sources: the host itself, and link-local neighbors, which can only be on
@@ -138,6 +141,49 @@ func flattenAddrs(in map[int][]addrInfo, keep func(addrInfo) bool) map[int][]net
 	return out
 }
 
+// GlobalPrefix is a public IPv6 /64 on one of the uplinks, which clients' global addresses
+// can be taken from.
+type GlobalPrefix struct {
+	Interface string
+	Prefix    netip.Prefix
+}
+
+// selectGlobal picks the /64s to take global addresses from: on-link and public
+// (2000::/3), on an interface that has the IPv6 default route, and holding an address of
+// this machine's there that is neither temporary nor deprecated. An interface whose name
+// couldn't be rendered into the firewall's ruleset is left out. The result is sorted by
+// interface, then prefix.
+func selectGlobal(routes []route, addrs map[int][]addrInfo, names map[int]string) []GlobalPrefix {
+	uplinks := map[int]bool{}
+	for _, r := range routes {
+		if r.Dst.Bits() == 0 && r.Dst.Addr().Is6() {
+			for _, l := range r.Links {
+				uplinks[l] = true
+			}
+		}
+	}
+	stable := stableAddrs(addrs)
+	var out []GlobalPrefix
+	for _, r := range routes {
+		if r.Gateway || ipam.ValidateGlobal(r.Dst) != nil {
+			continue
+		}
+		for _, l := range r.Links {
+			name := names[l]
+			if uplinks[l] && model.ValidInterfaceName(name) && slices.ContainsFunc(stable[l], r.Dst.Contains) {
+				out = append(out, GlobalPrefix{Interface: name, Prefix: r.Dst})
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b GlobalPrefix) int {
+		if c := strings.Compare(a.Interface, b.Interface); c != 0 {
+			return c
+		}
+		return a.Prefix.Addr().Compare(b.Prefix.Addr())
+	})
+	return slices.Compact(out)
+}
+
 // HostAddr is one of this machine's addresses.
 type HostAddr struct {
 	Interface string
@@ -155,12 +201,14 @@ type Snapshot struct {
 	// LAN is what Detect returns.
 	LAN   []netip.Prefix
 	Addrs []HostAddr
+	// Global is what DetectGlobal returns.
+	Global []GlobalPrefix
 }
 
 // snapshot builds a Snapshot. names maps an interface's index to its name; a link
 // without one is left out.
 func snapshot(routes []route, addrs map[int][]addrInfo, names map[int]string) Snapshot {
-	snap := Snapshot{LAN: selectLAN(routes, plainAddrs(addrs))}
+	snap := Snapshot{LAN: selectLAN(routes, plainAddrs(addrs)), Global: selectGlobal(routes, addrs, names)}
 	uplinks4, uplinks6 := map[string]bool{}, map[string]bool{}
 	for _, r := range routes {
 		if r.Dst.Bits() != 0 {

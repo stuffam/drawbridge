@@ -173,6 +173,10 @@ func (s Settings) Endpoint() (string, error) {
 
 var ifaceName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
 
+// ValidInterfaceName reports whether name is an interface name Drawbridge accepts: 1–15
+// letters, digits, '.', '_', or '-', which is safe to render into an nftables ruleset.
+func ValidInterfaceName(name string) bool { return ifaceName.MatchString(name) }
+
 // InvalidError marks a validation failure: the input was wrong, not the system.
 type InvalidError struct {
 	Err error
@@ -197,7 +201,7 @@ func invalid(err error) error {
 // Validate checks every setting.
 func (s Settings) Validate() error {
 	var errs []error
-	if !ifaceName.MatchString(s.Interface) {
+	if !ValidInterfaceName(s.Interface) {
 		errs = append(errs, fmt.Errorf("interface name %q must be 1–15 letters, digits, '.', '_', or '-'", s.Interface))
 	}
 	if s.ListenPort == 0 {
