@@ -77,9 +77,10 @@ The host side:
 - `[VERIFIED 2026-09-26]` `sudo nft list table inet drawbridge` shows the masquerade and MSS rules,
   and `sudo cat /var/lib/drawbridge/nftables.conf` holds the same ruleset. If `tunnel up` failed
   with "Operation not supported", an nftables module didn't load: try `sudo modprobe -a
-  nft_chain_nat nft_masq`, then `sudo systemctl restart drawbridge-tunnel`, and note the result
-  here. (The ruleset's other expressions, `rt mtu` included, are part of `nf_tables` itself.) The
-  saved file and the live table carried the same revision, and no module failed to load.
+  nft_chain_nat nft_masq nft_ct`, then `sudo systemctl restart drawbridge-tunnel`, and note the
+  result here. (The ruleset's other expressions, `rt mtu` included, are part of `nf_tables`
+  itself.) The saved file and the live table carried the same revision, and no module failed to
+  load.
 - `[VERIFIED 2026-09-26]` `sysctl net.ipv4.ip_forward net.ipv6.conf.all.forwarding` prints 1 for
   both, and the host still has its own global IPv6 address. That's because NetworkManager handles
   Router Advertisements itself (`accept_ra` is 0 on its uplink, so the installer leaves it
@@ -171,8 +172,8 @@ a rootless Docker container on a spare host) could take the job by changing its 
 - `ip` (iproute2) and `nft` (nftables), plus `git`, `curl`, and `tar` (setup-go downloads Go).
   On an Ubuntu or Debian image: `apt-get install -y --no-install-recommends iproute2 nftables`.
 - These kernel modules loaded on the host, since a rootless container can't load them:
-  `sudo modprobe -a wireguard veth nf_tables nft_chain_nat nft_masq`. To keep them loaded across
-  reboots, list them in `/etc/modules-load.d/drawbridge-ci.conf`. The preflight tries each
+  `sudo modprobe -a wireguard veth nf_tables nft_chain_nat nft_masq nft_ct`. To keep them loaded
+  across reboots, list them in `/etc/modules-load.d/drawbridge-ci.conf`. The preflight tries each
   feature in a throwaway network namespace rather than looking for module names, since
   `nft_rt` and `nft_exthdr`, for example, are part of `nf_tables`.
 

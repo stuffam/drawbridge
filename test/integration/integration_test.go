@@ -398,7 +398,8 @@ func parseConfig(t *testing.T, text string) clientConfig {
 			c.keepalive, _ = strconv.Atoi(v)
 		}
 	}
-	if c.privateKey == (wgtypes.Key{}) || c.peerKey == (wgtypes.Key{}) || !c.endpoint.IsValid() || len(c.addrs) != 2 {
+	if c.privateKey == (wgtypes.Key{}) || c.peerKey == (wgtypes.Key{}) || !c.endpoint.IsValid() ||
+		len(c.addrs) < 2 || len(c.addrs) > 3 { // the VPN's two, and a public IPv6 one with global IPv6 on
 		t.Fatalf("incomplete config:\n%s", text)
 	}
 	return c

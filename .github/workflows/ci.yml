@@ -138,7 +138,7 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: |
           # The ruleset's other expressions (meta, rt, exthdr, sets) are part of nf_tables.
-          modules=(wireguard veth nf_tables nft_chain_nat nft_masq)
+          modules=(wireguard veth nf_tables nft_chain_nat nft_masq nft_ct)
           packages=()
           sudo sh -c 'command -v nft' >/dev/null || packages+=(nftables)
           # Azure's Ubuntu kernel may keep some of these in linux-modules-extra.
