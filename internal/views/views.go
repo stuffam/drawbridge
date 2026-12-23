@@ -263,7 +263,7 @@ type ClientView struct {
 	// ConfigOutdated means the server's settings or the client's keys changed since then, so the
 	// config the client holds no longer matches and it needs to import it again. Only the
 	// responses that carry live status set it (Status); a change's own response (ClientResult)
-	// leaves it out.
+	// leaves it out, except PATCH's, which carries live status too.
 	ConfigOutdated bool `json:"config_outdated,omitempty"`
 	// GlobalIPv6 is the client's public IPv6 address, or "" when global IPv6 is off. Like
 	// ConfigOutdated, only the responses that carry live status have it; elsewhere it's nil.

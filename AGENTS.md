@@ -190,7 +190,8 @@ docker run --rm -v "$PWD":/work:ro -e DRAWBRIDGE_PACKAGING_TEST=1 debian:13-slim
 - **Global IPv6 fails closed.** No proxy NDP entry without the firewall and the pool's route on
   `wg0`; touch only entries with our tag (`ipam.HasGlobalTag`); never add a pool to the admin
   allowlist (a former prefix may be a stranger's); only the daemon adopts a prefix. While it has
-  never been on, the ruleset and config fingerprints must not change.
+  never been on, the ruleset and config fingerprints must not change. Limit: a table something
+  else flushes leaves clients unfiltered until the daemon's next run (30 s; never if it's stopped).
 - **IPv4 and IPv6 stay in lockstep.** Build and test every networking feature for both families.
 - **Never default listening ports to common ports** (53, 80, 443, 3000), including dev/test
   fixtures. Drawbridge uses UDP 51820 and TCP 51821 (exception: `make docs-serve` loopback 8000).

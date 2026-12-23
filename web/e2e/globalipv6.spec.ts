@@ -58,7 +58,7 @@ test('global IPv6 gives a client a public address, and inbound connections can b
 
 	const inbound = page.getByRole('checkbox', { name: 'Allow Inbound Connections' });
 	await expect(inbound).toHaveAccessibleDescription(
-		"Lets devices on the internet and your network open connections to this client. Your router's firewall may still block them."
+		"Lets devices on the internet and your network open connections to this client's public address. Your router's firewall may still block them."
 	);
 	await expect(inbound).not.toBeChecked();
 	await inbound.click();

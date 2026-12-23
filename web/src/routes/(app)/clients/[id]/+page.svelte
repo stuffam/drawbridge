@@ -364,8 +364,8 @@
 					<span>
 						<span id="inbound-name" class="font-medium">Allow Inbound Connections</span>
 						<span id="inbound-help" class="hint block">
-							Lets devices on the internet and your network open connections to this client. Your
-							router's firewall may still block them.
+							Lets devices on the internet and your network open connections to this client's public
+							address. Your router's firewall may still block them.
 						</span>
 					</span>
 				</label>

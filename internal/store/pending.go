@@ -200,11 +200,8 @@ func (s *Store) readPending(ctx context.Context, q queryer) (*PendingApply, erro
 	return &p, nil
 }
 
-// ResolvePending ends the probation. Keeping the change leaves the settings as they are, and
-// undoing it writes the settings it replaced back, in the same transaction that deletes the
-// pending row. The global IPv6 tag and prefixes made meanwhile survive an undo
-// (model.Settings.KeepGlobalIdentity). It returns the change it resolved, and ErrNoPending when there was none (it was
-// already kept, or undone).
+// ResolvePending ends the probation, and returns the change it resolved, or ErrNoPending. Undoing
+// (keep false) restores the settings the change replaced, except what KeepGlobalIdentity keeps.
 func (s *Store) ResolvePending(ctx context.Context, keep bool) (PendingApply, error) {
 	var resolved PendingApply
 	err := s.tx(ctx, func(tx *sql.Tx) error {

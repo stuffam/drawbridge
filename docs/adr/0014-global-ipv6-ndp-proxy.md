@@ -50,6 +50,12 @@ Build proxy NDP, as one setting that is off by default (`global_ipv6`, `drawbrid
   would put a client on the internet unfiltered. Clients then have no IPv6 of their own, and
   none can be reached at its global address. It isn't instant, because a neighbor that has the
   address cached keeps using it for a while. Neither failure stops the tunnel from being configured.
+- **Failing closed covers a reconcile that runs and fails, and nothing more.** If something else
+  removes the rules, the proxy entries stay, and blocked clients accept connections until the daemon
+  puts the table back: up to 30 seconds, and for as long as `drawbridge.service` is stopped.
+  Restarting nftables does that, because its stock configuration on Debian starts with `flush
+  ruleset`. Restarting `drawbridge-tunnel.service` puts the table back too. A connection opened in
+  that time passes as `established` afterward.
 - **Only entries with the installation's tag are Drawbridge's.** Any other proxy entry on the host
   stays.
 - **No pool joins the admin allowlist** (ADR 0011). The current one is inside the LAN's /64, which

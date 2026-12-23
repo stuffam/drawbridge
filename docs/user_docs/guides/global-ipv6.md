@@ -68,11 +68,26 @@ sudo drawbridge client inbound laptop allow
 - **Your router may still block connections from the internet.** Most home routers do. Allow them
   in the router's IPv6 firewall, for the client's address and only the ports you need.
 - **Blocking again stops new connections.** Uncheck the box, or use `block` in place of `allow`.
-  Connections that are already open last until they end. To cut them off at once, pause the client.
+  Connections that are already open last until they end. Pausing the client cuts them while it's
+  paused, but one that was open can continue if you resume the client soon after.
 - **Only the client's current address can be reached.** A device that still has a config from before
   your prefix changed can't accept connections until it has the new one.
 
 Connections between clients follow **Client isolation**, not this switch.
+
+**The block depends on the host's firewall rules staying in place.** If something else removes
+Drawbridge's rules, clients you haven't allowed accept connections too, until the rules are back.
+Restarting the host's `nftables` service does this on Debian, because its standard configuration
+clears every rule first. The web UI's service, `drawbridge.service`, puts the rules back within 30
+seconds, but not while it's stopped. A connection opened in the meantime lasts until it ends. So:
+
+- Keep `drawbridge.service` running, even if you rarely open the web UI.
+- If you restart `nftables` while it's stopped, restart the tunnel right after, which puts the rules
+  back. Connected clients drop out for a moment.
+
+    ```bash
+    sudo systemctl restart drawbridge-tunnel.service
+    ```
 
 ## When Your Prefix Changes
 
@@ -96,6 +111,10 @@ Clients go back to sharing the host's address, and nothing outside the VPN can o
 the public addresses they had. The configs you handed out keep working. A client that got its config
 while the setting was on shows as **outdated** until you give it a new one. If you turn the setting
 on again under the same prefix, every client gets its old address back.
+
+Drawbridge remembers which clients you allowed connections to. When you turn the setting on again,
+they're allowed again, so check **Allow Inbound Connections** on their pages if that isn't what you
+want.
 
 ## If It Doesn't Work
 

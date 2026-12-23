@@ -545,7 +545,10 @@ These are the rules most likely to get silently broken.
   `TestPoolAddressFailureLeavesTheTunnelUp`). `tunnel down` removes the entries before the table.
   Inbound to its global address is off for every client until the admin allows it, and turning it
   off stops new connections: the open ones pass as `established` until they end or the client is
-  paused.
+  paused. Failing closed covers a reconcile that runs and fails, and not something else removing the
+  table (restarting nftables, whose stock configuration on Debian starts with `flush ruleset`): the
+  entries stay, so blocked clients accept connections until the daemon puts the table back, up to
+  30 s, and for as long as `drawbridge.service` is stopped.
 - **Only proxy NDP entries with this installation's tag are Drawbridge's** (`ipam.HasGlobalTag`), on
   any interface. Any other entry on the host is someone else's and stays
   (`TestForeignProxyEntriesStay`).

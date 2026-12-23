@@ -254,7 +254,10 @@ startup, after every change, every 30 s to detect drift, and from `drawbridge tu
    address isn't on `wg0`, none is wanted, so ours are all removed: an entry without the rules
    would leave a client reachable unfiltered. `tunnel down` removes them first. When only a pool's
    address or an entry failed, the VPN works, so `tunnel up` logs a warning and exits 0
-   (`reconcile.GlobalIPv6Error`), and the daemon's runs keep reporting it.
+   (`reconcile.GlobalIPv6Error`), and the daemon's runs keep reporting it. Failing closed covers
+   a run that fails, and not something else removing the table (`nftables.service` restarting, say):
+   the entries stay, and blocked clients accept connections until the daemon's next run, up to 30 s,
+   and for as long as the daemon is stopped.
 7. **Record** the applied revision. If step 1 corrected drift (for example, after someone ran
    `wg set` by hand, or `nftables.service` ran `flush ruleset`), log a warning event.
 

@@ -114,7 +114,8 @@ func MirrorV6(p netip.Prefix, n uint32) (netip.Addr, error) {
 }
 
 // digitsID returns n's decimal digits read as hexadecimal: the interface ID that shows host
-// number n. n is at most 65534 (a /16), so this is at most 0x65534.
+// number n. Any uint32 has at most 10 digits, so this is at most 0x4294967295, which fits an
+// interface ID and may not fit a caller's smaller field.
 func digitsID(n uint32) (uint64, error) {
 	return strconv.ParseUint(strconv.FormatUint(uint64(n), 10), 16, 64)
 }

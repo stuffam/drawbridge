@@ -2992,7 +2992,7 @@
           },
           "config_outdated": {
             "type": "boolean",
-            "description": "True when the server's settings (the endpoint, DNS, MTU, keepalive, and so on) or the client's keys have changed since `config_delivered_at`, so the config the client holds no longer matches and it must import the new one. Absent (false) for a client whose config was never handed out. Set in the responses that carry live status (the client list, one client, and the stream), not in the response to a change."
+            "description": "True when the server's settings (the endpoint, DNS, MTU, keepalive, and so on) or the client's keys have changed since `config_delivered_at`, so the config the client holds no longer matches and it must import the new one. Absent (false) for a client whose config was never handed out. Set in the responses that carry live status (the client list, one client, and the stream), and not in the response to a change, except the one to PATCH, which carries it too."
           },
           "global_ipv6": {
             "type": "string",
@@ -3030,7 +3030,7 @@
       "ClientPatch": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Omitted fields stay as they are. With both, the client is renamed first.",
+        "description": "Omitted fields stay as they are. With both, the client is renamed first, and it keeps its new name if the second change fails.",
         "properties": {
           "name": {
             "type": "string"
