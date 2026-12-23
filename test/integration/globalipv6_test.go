@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -104,17 +105,19 @@ func dialInbound(t *testing.T, ns netns.NsHandle, src, addr string) (string, err
 	return string(b), err
 }
 
-// inboundSources are where connections to a client come from: a host on the server's own network,
-// and one on the internet, behind that network's router.
-var inboundSources = []struct{ name, addr string }{{"the LAN", srvGW6}, {"the internet", web6}}
+// inboundSources are where connections to a client come from: a host on the server's own network
+// (its router, at lan), and one on the internet, behind that router.
+func inboundSources(lan string) map[string]string {
+	return map[string]string{"the LAN": lan, "the internet": web6}
+}
 
-func wantInboundBlocked(t *testing.T, tp *topology, addr string) {
+func wantInboundBlocked(t *testing.T, tp *topology, lan, addr string) {
 	t.Helper()
-	for _, src := range inboundSources {
-		got, err := dialInbound(t, tp.netNS, src.addr, addr)
+	for name, src := range inboundSources(lan) {
+		got, err := dialInbound(t, tp.netNS, src, addr)
 		var nerr net.Error
 		if !errors.As(err, &nerr) || !nerr.Timeout() {
-			t.Errorf("a connection to the client from %s: the client saw %q, err %v; want a timeout (dropped)", src.name, got, err)
+			t.Errorf("a connection to %s from %s: the client saw %q, err %v; want a timeout (dropped)", addr, name, got, err)
 		}
 	}
 	// A timeout proves nothing if the packets never got as far as the server: it must have
@@ -124,16 +127,27 @@ func wantInboundBlocked(t *testing.T, tp *topology, addr string) {
 	}
 }
 
-func wantInboundAllowed(t *testing.T, tp *topology, addr string) {
+func wantInboundAllowed(t *testing.T, tp *topology, lan, addr string) {
 	t.Helper()
-	for _, src := range inboundSources {
-		eventually(t, 15*time.Second, "a connection to the client from "+src.name, func() error {
-			got, err := dialInbound(t, tp.netNS, src.addr, addr)
-			if err == nil && got != src.addr {
-				err = fmt.Errorf("the client saw source %s, want %s", got, src.addr)
+	for name, src := range inboundSources(lan) {
+		eventually(t, 15*time.Second, "a connection to "+addr+" from "+name, func() error {
+			got, err := dialInbound(t, tp.netNS, src, addr)
+			if err == nil && got != src {
+				err = fmt.Errorf("the client saw source %s, want %s", got, src)
 			}
 			return err
 		})
+	}
+}
+
+// wantInboundUnanswered checks that connections to a client that has never connected get past the
+// firewall: WireGuard has nowhere to send them and says so at once, where a drop is silent.
+func wantInboundUnanswered(t *testing.T, tp *topology, lan, addr string) {
+	t.Helper()
+	for name, src := range inboundSources(lan) {
+		if _, err := dialInbound(t, tp.netNS, src, addr); !errors.Is(err, syscall.EHOSTUNREACH) {
+			t.Errorf("a connection to %s from %s: err %v, want %v", addr, name, err, syscall.EHOSTUNREACH)
+		}
 	}
 }
 
@@ -158,8 +172,15 @@ func TestGlobalIPv6(t *testing.T) {
 	srv.startDaemonWith("--drift-interval", "1s", "--global-prefix-settle", "2s")
 	srv.cli("server", "set", "--endpoint", srvAddr4, "--global-ipv6=true")
 	srv.cli("client", "add", "phone")
-	cfg := parseConfig(t, srv.cli("client", "config", "phone"))
+	// The tablet never connects. It's here for what the server does about a second client.
+	srv.cli("client", "add", "tablet")
+	config := func(t *testing.T, name string) clientConfig {
+		t.Helper()
+		return parseConfigWith(t, srv.cli("client", "config", name), 3)
+	}
+	cfg := config(t, "phone")
 	global := globalIn(t, cfg, "2001:db8:1::/64")
+	tablet := globalIn(t, config(t, "tablet"), "2001:db8:1::/64")
 
 	dev, err := srv.device()
 	if err != nil {
@@ -177,7 +198,9 @@ func TestGlobalIPv6(t *testing.T) {
 	configure := func(cfg clientConfig) {
 		cl.configure(cfg, vpn4, vpn6)
 		// The client's answers to the LAN go through the tunnel, as everything does on a phone.
-		ip(tp.cli, "-6", "route", "add", srvGW6+"/128", "dev", "wgc")
+		for _, router := range []string{srvGW6, newSrvGW6} {
+			ip(tp.cli, "-6", "route", "add", router+"/128", "dev", "wgc")
+		}
 	}
 	configure(cfg)
 
@@ -196,28 +219,35 @@ func TestGlobalIPv6(t *testing.T) {
 
 	startInbound(t, tp, global)
 	step("inbound is blocked by default", func(t *testing.T) {
-		wantInboundBlocked(t, tp, global)
+		wantInboundBlocked(t, tp, srvGW6, global)
 	})
 
 	step("inbound works when allowed", func(t *testing.T) {
 		srv.cli("client", "inbound", "phone", "allow")
-		wantInboundAllowed(t, tp, global)
+		wantInboundAllowed(t, tp, srvGW6, global)
+		// Allowing one client opens no other. That a drop can be told from an opening here is
+		// checked by opening it.
+		wantInboundBlocked(t, tp, srvGW6, tablet)
+		srv.cli("client", "inbound", "tablet", "allow")
+		wantInboundUnanswered(t, tp, srvGW6, tablet)
+		srv.cli("client", "inbound", "tablet", "block")
+
 		srv.cli("client", "inbound", "phone", "block")
-		wantInboundBlocked(t, tp, global)
+		wantInboundBlocked(t, tp, srvGW6, global)
 	})
 
 	step("a link flap restores the entry", func(t *testing.T) {
-		wantProxies(t, srv, "the client's entry before the flap", global)
+		wantProxies(t, srv, "the clients' entries before the flap", global, tablet)
 		ip(tp.srv, "link", "set", "srv0", "down")
-		// The kernel drops the entries with the link. If it ever stops, this step tests nothing.
-		if got := srv.proxies(); len(got) != 0 {
-			t.Fatalf("taking the uplink down left the proxy entries %v", got)
-		}
+		// The entries must be gone before the link is back, or finding them afterward shows
+		// nothing. Whether the kernel or a reconcile removed them doesn't matter, and a reconcile
+		// that began before the link went down may put them back for a moment.
+		wantProxies(t, srv, "the entries to go with the link")
 		ip(tp.srv, "link", "set", "srv0", "up")
 		ip(tp.srv, "-6", "addr", "add", srvAddr6+"/64", "dev", "srv0", "nodad")
 		ip(tp.srv, "route", "replace", "default", "via", srvGW4)
 		ip(tp.srv, "-6", "route", "replace", "default", "via", srvGW6)
-		wantProxies(t, srv, "the client's entry after the flap", global)
+		wantProxies(t, srv, "the clients' entries after the flap", global, tablet)
 		// The router's cached neighbor entry would hide a server that no longer answers.
 		ip(tp.net, "-6", "neigh", "flush", "dev", "n-srv")
 		wantSource(t, cl, web6, global)
@@ -227,13 +257,13 @@ func TestGlobalIPv6(t *testing.T) {
 		ip(tp.srv, "-6", "neigh", "add", "proxy", foreignProxy, "dev", "srv0")
 		// The client's entry coming back shows that a reconcile ran with the foreign one there.
 		ip(tp.srv, "-6", "neigh", "del", "proxy", global, "dev", "srv0")
-		wantProxies(t, srv, "a reconcile that keeps the foreign entry", foreignProxy, global)
+		wantProxies(t, srv, "a reconcile that keeps the foreign entry", foreignProxy, global, tablet)
 	})
 
 	step("pausing stops answering", func(t *testing.T) {
 		srv.cli("client", "pause", "phone")
-		if got := srv.proxies(); !slices.Equal(got, []string{foreignProxy}) {
-			t.Fatalf("with the client paused, the proxy entries are %v, want only %s", got, foreignProxy)
+		if got := srv.proxies(); slices.Contains(got, global) || len(got) != 2 {
+			t.Fatalf("with the client paused, the proxy entries are %v, want only %s and %s", got, foreignProxy, tablet)
 		}
 		ip(tp.net, "-6", "neigh", "flush", "dev", "n-srv")
 		if got, err := dialInbound(t, tp.netNS, srvGW6, global); err == nil {
@@ -244,7 +274,7 @@ func TestGlobalIPv6(t *testing.T) {
 		}
 
 		srv.cli("client", "resume", "phone")
-		wantProxies(t, srv, "the client's entry after resuming", foreignProxy, global)
+		wantProxies(t, srv, "the client's entry after resuming", foreignProxy, global, tablet)
 		ip(tp.net, "-6", "neigh", "flush", "dev", "n-srv")
 		cl.setPeer(cfg) // a new handshake at once, rather than when WireGuard's timers start one
 		wantSource(t, cl, web6, global)
@@ -265,7 +295,7 @@ func TestGlobalIPv6(t *testing.T) {
 		t.Fatal("client list doesn't have the client")
 	}
 
-	var newGlobal string
+	var newGlobal, newTablet string
 	step("a new prefix keeps old configs", func(t *testing.T) {
 		wantConfig(t, current)
 		ip(tp.net, "-6", "addr", "add", newSrvGW6+"/64", "dev", "n-srv", "nodad")
@@ -285,20 +315,28 @@ func TestGlobalIPv6(t *testing.T) {
 		wantSource(t, cl, web4, srvAddr4)
 		wantConfig(t, outdated)
 
-		cfg = parseConfig(t, srv.cli("client", "config", "phone"))
+		cfg = config(t, "phone")
 		newGlobal = globalIn(t, cfg, "2001:db8:9::/64")
 		wantConfig(t, current)
-		wantProxies(t, srv, "the entry to move to the new address", foreignProxy, newGlobal)
+		newTablet = globalIn(t, config(t, "tablet"), "2001:db8:9::/64")
+		wantProxies(t, srv, "the entries to move to the new addresses", foreignProxy, newGlobal, newTablet)
 		if err := cl.wg.Delete("wgc"); err != nil {
 			t.Fatal(err)
 		}
 		configure(cfg)
 		wantSource(t, cl, web6, newGlobal)
+
+		// The new address is guarded as the old one was.
+		startInbound(t, tp, newGlobal)
+		wantInboundBlocked(t, tp, newSrvGW6, newGlobal)
+		srv.cli("client", "inbound", "phone", "allow")
+		wantInboundAllowed(t, tp, newSrvGW6, newGlobal)
+		srv.cli("client", "inbound", "phone", "block")
 	})
 
 	step("turning it off", func(t *testing.T) {
 		srv.cli("server", "set", "--global-ipv6=false")
-		wantProxies(t, srv, "the client's entry to go", foreignProxy)
+		wantProxies(t, srv, "the clients' entries to go", foreignProxy)
 		// The client's config still has the public address, and it's translated.
 		wantSource(t, cl, web6, newSrvAddr6)
 		wantSource(t, cl, web4, srvAddr4)
@@ -306,7 +344,7 @@ func TestGlobalIPv6(t *testing.T) {
 
 	step("tunnel down leaves none of ours", func(t *testing.T) {
 		srv.cli("server", "set", "--global-ipv6=true")
-		wantProxies(t, srv, "the client's entry with global IPv6 on again", foreignProxy, newGlobal)
+		wantProxies(t, srv, "the clients' entries with global IPv6 on again", foreignProxy, newGlobal, newTablet)
 		srv.tunnel("down")
 		time.Sleep(3 * time.Second) // three drift checks, which mustn't put it back
 		if got := srv.proxies(); !slices.Equal(got, []string{foreignProxy}) {

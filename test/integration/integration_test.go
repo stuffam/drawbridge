@@ -357,7 +357,15 @@ type clientConfig struct {
 	mtu, keepalive           int
 }
 
+// parseConfig reads a config with the VPN's two addresses, which is all it may have while global
+// IPv6 is off.
 func parseConfig(t *testing.T, text string) clientConfig {
+	t.Helper()
+	return parseConfigWith(t, text, 2)
+}
+
+// parseConfigWith reads a config that must have exactly that many addresses.
+func parseConfigWith(t *testing.T, text string, addrs int) clientConfig {
 	t.Helper()
 	var c clientConfig
 	key := func(v string) wgtypes.Key {
@@ -398,9 +406,8 @@ func parseConfig(t *testing.T, text string) clientConfig {
 			c.keepalive, _ = strconv.Atoi(v)
 		}
 	}
-	if c.privateKey == (wgtypes.Key{}) || c.peerKey == (wgtypes.Key{}) || !c.endpoint.IsValid() ||
-		len(c.addrs) < 2 || len(c.addrs) > 3 { // the VPN's two, and a public IPv6 one with global IPv6 on
-		t.Fatalf("incomplete config:\n%s", text)
+	if c.privateKey == (wgtypes.Key{}) || c.peerKey == (wgtypes.Key{}) || !c.endpoint.IsValid() || len(c.addrs) != addrs {
+		t.Fatalf("incomplete config, or not %d addresses:\n%s", addrs, text)
 	}
 	return c
 }

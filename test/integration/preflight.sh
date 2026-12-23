@@ -80,7 +80,7 @@ if [ $root = yes ] && "${as_root[@]}" sh -c "command -v ip" >/dev/null; then
 			"nftables NAT and connection tracking (on the host: sudo modprobe -a nf_tables nft_chain_nat nft_masq nft_ct)" \
 			ip netns exec "$ns" nft -f - <<<"$ruleset"
 		probe "proxy NDP entries" "IPv6 proxy NDP entries (ip neigh add proxy)" \
-			ip -n "$ns" neigh add proxy 2001:db8::1 dev vpreflight0
+			ip -n "$ns" neigh add proxy 2001:db8::1 dev lo
 		"${as_root[@]}" ip netns del "$ns"
 	else
 		echo "network namespaces: $out"
