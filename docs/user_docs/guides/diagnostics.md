@@ -95,10 +95,13 @@ They run in this order: the tunnel first, then the host under it, then what's ar
   that setting is off. Fails when `net.ipv6.conf.all.proxy_ndp` is 0, so the host doesn't answer
   for those addresses and replies to them are lost. Turn it on with `sudo sysctl -w
   net.ipv6.conf.all.proxy_ndp=1`. The package sets it at every boot. It warns when the host's
-  network connection doesn't have the prefix the addresses come from, so clients' IPv6 traffic
-  shares the host's address for now (`ip -6 addr show scope global` shows what it has), and when
-  the prefix has changed and some clients still need their new config, because until then they may
-  be using a former address. It's also skipped if that sysctl or the network can't be read.
+  network connection has no usable address in the prefix the addresses come from, so clients' IPv6
+  traffic shares the host's address for now. There are two things to look at: `ip -6 addr show
+  scope global` should list an address in that prefix that isn't marked `deprecated` or
+  `temporary`, and `ip -6 route show default` should show a route on the same interface. It also
+  warns when the prefix has changed and some clients still need their new config, because until
+  then they may be using a former address. It's also skipped if that sysctl or the network can't be
+  read.
 - **VPN subnets and the LAN.** Fails when a VPN subnet overlaps a subnet on your home network, so
   a client can't tell which network an address is on. The VPN's subnet can't be changed after
   setup yet, so move your home network to another subnet on the router. It warns when the host's

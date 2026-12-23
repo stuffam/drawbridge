@@ -230,8 +230,8 @@ func (e *env) globalIPv6() Check {
 	switch {
 	case len(on) == 0:
 		c.Status = Warn
-		c.Detail = fmt.Sprintf("The uplink doesn't have %s, the prefix clients' public addresses come from, so their IPv6 traffic shares the host's address for now.", e.in.GlobalPrefix)
-		c.Hint = "Check the host's IPv6: ip -6 addr show scope global. If the prefix has changed for good, Drawbridge adopts the new one after 5 minutes, and clients need their new config. See " + more + "."
+		c.Detail = fmt.Sprintf("The uplink has no usable address in %s, the prefix clients' public addresses come from, so their IPv6 traffic shares the host's address for now.", e.in.GlobalPrefix)
+		c.Hint = "Check the host's IPv6: ip -6 addr show scope global should list an address in the prefix that isn't deprecated or temporary, and ip -6 route show default a route on the same interface. If the prefix has changed for good, Drawbridge adopts the new one after 5 minutes, and clients need their new config. See " + more + "."
 	case e.in.GlobalStale > 0:
 		c.Status = Warn
 		c.Detail = "1 client needs its new config, and until it has it, it may be using a former address."

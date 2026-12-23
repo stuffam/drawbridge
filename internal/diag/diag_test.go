@@ -412,8 +412,14 @@ func TestGlobalIPv6Check(t *testing.T) {
 			f.snap.Global = nil
 		}, "global_ipv6", Fail, "proxy_ndp is 0", "proxy_ndp=1"},
 		{"network unreadable", func(f *fixture) { f.snapErr = errors.New("boom") }, "global_ipv6", Skip, "boom", ""},
-		{"no prefix", func(f *fixture) { f.snap.Global = nil }, "global_ipv6", Warn,
-			"2001:db8:aaaa:1::/64", "guides/global-ipv6/"},
+		{"no usable prefix", func(f *fixture) { f.snap.Global = nil }, "global_ipv6", Warn,
+			"The uplink has no usable address in 2001:db8:aaaa:1::/64", "guides/global-ipv6/"},
+		// The prefix can still be on the interface, with its only address deprecated or with no
+		// IPv6 default route there. The hint has to help with either.
+		{"the hint covers a deprecated address", func(f *fixture) { f.snap.Global = nil }, "global_ipv6", Warn,
+			"no usable address", "deprecated"},
+		{"the hint covers a missing default route", func(f *fixture) { f.snap.Global = nil }, "global_ipv6", Warn,
+			"no usable address", "ip -6 route show default"},
 		{"another prefix", other, "global_ipv6", Warn,
 			"shares the host's address for now", "ip -6 addr show scope global"},
 		{"a missing prefix comes before stale configs", func(f *fixture) {
