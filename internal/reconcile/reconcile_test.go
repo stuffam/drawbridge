@@ -870,6 +870,38 @@ func TestNoProxyWithoutTheFirewall(t *testing.T) {
 	}
 }
 
+// The rules may be gone when they can't be applied (a flushed table, and nft failing), so the
+// entries that were there go too, until the firewall works again.
+func TestFirewallFailureRemovesOurProxies(t *testing.T) {
+	e := newGlobalEnv(t, currentPrefix)
+	foreign := wg.Proxy{Interface: "eth0", Addr: netip.MustParseAddr("2001:db8:1234:5600::99")}
+	if err := e.wg.AddProxy(foreign); err != nil {
+		t.Fatal(err)
+	}
+	phone := e.addClient(t, "phone", false)
+	ours := wg.Proxy{Interface: "eth0", Addr: e.globalAddr(t, phone)}
+	e.up(t)
+	e.wantProxies(t, foreign, ours)
+
+	e.fw.exists, e.fw.err = false, errors.New("nft isn't installed")
+	laptop := e.addClient(t, "laptop", false)
+	res, err := e.rec.Sync(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "nft isn't installed") {
+		t.Fatalf("err %v", err)
+	}
+	e.wantProxies(t, foreign)
+	if want := "removed proxy entry " + ours.Addr.String() + " on eth0"; !slices.Contains(res.Changes, want) {
+		t.Errorf("changes %q lack %q", res.Changes, want)
+	}
+	if ks := peerKeys(e.device(t)); len(ks) != 2 || !slices.Contains(ks, laptop.PublicKey) {
+		t.Fatalf("peers %v, want both clients", ks)
+	}
+
+	e.fw.err = nil
+	e.sync(t)
+	e.wantProxies(t, foreign, ours, wg.Proxy{Interface: "eth0", Addr: e.globalAddr(t, laptop)})
+}
+
 // failingProxies is a backend whose proxy entries can't be added for one address, or listed.
 type failingProxies struct {
 	wg.Backend

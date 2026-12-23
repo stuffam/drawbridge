@@ -237,7 +237,7 @@ func openService(ctx context.Context, dbPath, secretPath string, fake bool, lanP
 		Log:       log,
 		AdminPort: model.AdminPort,
 		LAN:       lanPrefixes,
-		Global:    detectGlobal(log),
+		Global:    detectGlobal(log, lan.DetectGlobal),
 	}
 	if fake {
 		// The fake uplink has a prefix, so global IPv6 can be tried on any machine.

@@ -97,7 +97,7 @@ func (r *Reconciler) Down(ctx context.Context) error {
 	// The entries go first, so the host stops answering for the clients while the firewall
 	// still filters what reaches them.
 	t := target{wg: r.WG, fw: r.Firewall}
-	proxyErr := syncProxies(t, s, nil, "", false, &Result{})
+	proxyErr := syncProxies(t, s, nil, "", &Result{})
 	return errors.Join(proxyErr, r.WG.Delete(s.Interface), r.Firewall.Remove(ctx))
 }
 
@@ -188,9 +188,13 @@ func (r *Reconciler) runOn(ctx context.Context, create bool, t target) (Result, 
 	uplink := r.globalUplink(s)
 	fwErr := r.syncFirewall(ctx, t, r.ruleset(s, clients, uplink), &res)
 	wgErr := r.syncDevice(t, s, clients, dev, &res)
-	// A proxy entry makes a client reachable from outside the VPN, so none is added unless the
-	// rules that filter those connections are in place.
-	proxyErr := syncProxies(t, s, clients, uplink, fwErr == nil, &res)
+	// A proxy entry makes a client reachable from outside the VPN. When the rules that filter
+	// those connections may not be in place, no entry is wanted, so the ones there are removed
+	// until a run applies the firewall.
+	if fwErr != nil {
+		uplink = ""
+	}
+	proxyErr := syncProxies(t, s, clients, uplink, &res)
 	return res, errors.Join(fwErr, wgErr, proxyErr)
 }
 
@@ -357,9 +361,9 @@ func (r *Reconciler) syncAddrs(t target, s model.Settings, dev wg.Device, res *R
 
 // syncProxies makes the host answer neighbor solicitations on the uplink for each enabled
 // client's current global address, and for no other address with this installation's tag, on any
-// interface. Entries without the tag are someone else's and stay. Unwanted entries go whatever
-// else failed; missing ones are added only when add is true.
-func syncProxies(t target, s model.Settings, clients []model.Client, uplink string, add bool, res *Result) error {
+// interface. With no uplink ("") it wants none. Entries without the tag are someone else's and
+// stay.
+func syncProxies(t target, s model.Settings, clients []model.Client, uplink string, res *Result) error {
 	if s.GlobalTag == 0 {
 		return nil
 	}
@@ -386,9 +390,6 @@ func syncProxies(t target, s model.Settings, clients []model.Client, uplink stri
 			continue
 		}
 		res.Changes = append(res.Changes, fmt.Sprintf("removed proxy entry %s on %s", p.Addr, p.Interface))
-	}
-	if !add {
-		return errors.Join(errs...)
 	}
 	for _, p := range want {
 		if slices.Contains(have, p) {

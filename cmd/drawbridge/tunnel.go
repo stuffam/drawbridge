@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/netip"
+	"sync"
 
 	"github.com/stuffam/drawbridge/internal/firewall"
 	"github.com/stuffam/drawbridge/internal/keys"
@@ -81,7 +82,7 @@ func tunnelCmd(ctx context.Context, args []string, stderr io.Writer) int {
 		Log:       log,
 		AdminPort: model.AdminPort,
 		LAN:       detectLAN(log),
-		Global:    detectGlobal(log),
+		Global:    detectGlobal(log, lan.DetectGlobal),
 	}
 	if err := runTunnel(ctx, sub, st, rec, log); err != nil {
 		log.Error("tunnel "+sub+" failed", "err", err)
@@ -133,14 +134,22 @@ func detectLAN(log *slog.Logger) func() []netip.Prefix {
 	}
 }
 
-// detectGlobal returns the reconciler's lookup of the uplinks' public IPv6 prefixes. If they
-// can't be read, clients' global addresses are translated until the next try.
-func detectGlobal(log *slog.Logger) func() []lan.GlobalPrefix {
+// detectGlobal returns the reconciler's lookup of the uplinks' public IPv6 prefixes, which read
+// reads. If they can't be read, it returns the last answer, so one failed read doesn't take the
+// clients' global addresses away. An answer of none replaces the last one.
+func detectGlobal(log *slog.Logger, read func() ([]lan.GlobalPrefix, error)) func() []lan.GlobalPrefix {
+	// The doctor calls it as well as the reconciler, at any time.
+	var mu sync.Mutex
+	var last []lan.GlobalPrefix
 	return func() []lan.GlobalPrefix {
-		ps, err := lan.DetectGlobal()
+		mu.Lock()
+		defer mu.Unlock()
+		ps, err := read()
 		if err != nil {
 			log.Warn("can't detect the uplink's global IPv6 prefix", "err", err)
+			return last
 		}
+		last = ps
 		return ps
 	}
 }
