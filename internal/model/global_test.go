@@ -138,3 +138,42 @@ func TestValidateGlobalSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestKeepGlobalIdentity(t *testing.T) {
+	prefix := func(i int) netip.Prefix {
+		return netip.MustParsePrefix(fmt.Sprintf("2001:db8:%x::/64", i))
+	}
+	prefixes := func(is ...int) (out []netip.Prefix) {
+		for _, i := range is {
+			out = append(out, prefix(i))
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		restored, current, want Settings
+	}{
+		"turned on since": {
+			restored: Settings{},
+			current:  Settings{GlobalIPv6: true, GlobalTag: 7, GlobalPrefixes: prefixes(1)},
+			want:     Settings{GlobalTag: 7, GlobalPrefixes: prefixes(1)},
+		},
+		"its own tag and order come first": {
+			restored: Settings{GlobalIPv6: true, GlobalTag: 5, GlobalPrefixes: prefixes(1, 2)},
+			current:  Settings{GlobalTag: 7, GlobalPrefixes: prefixes(3, 2, 1, 4)},
+			want:     Settings{GlobalIPv6: true, GlobalTag: 5, GlobalPrefixes: prefixes(1, 2, 3, 4)},
+		},
+		"capped": {
+			restored: Settings{GlobalTag: 5, GlobalPrefixes: prefixes(1, 2, 3, 4, 5, 6, 7, 8)},
+			current:  Settings{GlobalTag: 5, GlobalPrefixes: prefixes(9, 10)},
+			want:     Settings{GlobalTag: 5, GlobalPrefixes: prefixes(1, 2, 3, 4, 5, 6, 7, 8, 9)},
+		},
+		"never turned on": {},
+	} {
+		got := tc.restored
+		got.KeepGlobalIdentity(tc.current)
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: got %v %d %v, want %v %d %v", name, got.GlobalIPv6, got.GlobalTag, got.GlobalPrefixes,
+				tc.want.GlobalIPv6, tc.want.GlobalTag, tc.want.GlobalPrefixes)
+		}
+	}
+}

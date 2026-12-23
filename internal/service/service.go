@@ -207,7 +207,9 @@ func (s *Service) UpdateSettings(ctx context.Context, p SettingsPatch) (model.Se
 		}
 		if p.GlobalIPv6 != nil {
 			if *p.GlobalIPv6 && !st.GlobalIPv6 {
-				return turnOnGlobal(st, detected)
+				if err := turnOnGlobal(st, detected); err != nil {
+					return err
+				}
 			}
 			st.GlobalIPv6 = *p.GlobalIPv6
 		}

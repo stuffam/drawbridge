@@ -107,6 +107,11 @@ func (s *Service) FollowGlobalPrefix(ctx context.Context) {
 		f.candidate = netip.Prefix{}
 		return
 	}
+	// Among prefixes never used, keep waiting for the same one while it's there, even if
+	// another that sorts earlier appears.
+	if !slices.Contains(st.GlobalPrefixes, next) && slices.Contains(detected, f.candidate) {
+		next = f.candidate
+	}
 	if next != f.candidate {
 		f.candidate, f.since = next, s.now()
 		return

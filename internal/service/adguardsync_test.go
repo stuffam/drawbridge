@@ -158,6 +158,59 @@ func TestSyncIncludesGlobalAddresses(t *testing.T) {
 	}
 }
 
+// With no record of them (the integration was removed and connected again, say), the entries
+// Drawbridge made are adopted although they lack global addresses, and then updated. One with
+// anything else, or without a VPN address, is left alone.
+func TestSyncAdoptsEntriesLackingGlobalAddresses(t *testing.T) {
+	e := newSyncEnv(t)
+	phone, laptop, tablet, watch := e.addClient("phone"), e.addClient("laptop"), e.addClient("tablet"), e.addClient("watch")
+	uplink(e.s, prefixA)
+	setGlobal(t, e.s, e.ctx, true)
+	old := settings(t, e.s)
+	oldAddr, _ := old.GlobalAddr(watch)
+	uplink(e.s, prefixB)
+	tick(e.s, e.clk, 0)
+	tick(e.s, e.clk, 5*time.Minute)
+	st := settings(t, e.s)
+
+	before := map[string][]string{
+		"phone": {phone.IPv4.String(), phone.IPv6.String()},
+		// One of its global addresses, the former one.
+		"watch":  {watch.IPv4.String(), watch.IPv6.String(), oldAddr.String()},
+		"laptop": {laptop.IPv4.String(), laptop.IPv6.String(), "192.0.2.9"},
+		"tablet": {tablet.IPv4.String()},
+	}
+	for name, ids := range before {
+		if err := e.admin.AddClient(e.ctx, adguard.NewPersistent(name, ids)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.pass()
+
+	for _, c := range []model.Client{phone, watch} {
+		if p, _ := e.fake.Client(c.Name); !adguard.SameIDs(p.IDs, wantedIDs(st, c)) {
+			t.Errorf("%s: ids %v, want %v", c.Name, p.IDs, wantedIDs(st, c))
+		}
+	}
+	recs, _ := e.s.Store.SyncedClients(e.ctx)
+	for _, c := range []model.Client{laptop, tablet} {
+		if p, _ := e.fake.Client(c.Name); !adguard.SameIDs(p.IDs, before[c.Name]) {
+			t.Errorf("%s was changed: %v", c.Name, p.IDs)
+		}
+		if _, ok := recs[c.ID]; ok {
+			t.Errorf("%s was adopted", c.Name)
+		}
+	}
+	status := e.status()
+	var conflicts []string
+	for _, c := range status.Conflicts {
+		conflicts = append(conflicts, c.Client)
+	}
+	if !slices.Equal(conflicts, []string{"laptop", "tablet"}) || status.Synced != 2 {
+		t.Errorf("status = %+v", status)
+	}
+}
+
 // A pass that finds nothing to do asks AdGuard Home one question and writes nothing.
 func TestSyncIsQuietWhenNothingChanged(t *testing.T) {
 	e := newSyncEnv(t)

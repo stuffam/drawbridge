@@ -325,6 +325,15 @@ func wantedIDs(st model.Settings, c model.Client) []string {
 	return ids
 }
 
+// adoptable reports whether an AdGuard Home client Drawbridge has no record of, but with a
+// client's name, is that client's: it has both VPN addresses, and nothing but them and the
+// client's own global addresses, which it may lack some of (it was made before global IPv6
+// was on, or before the prefix changed).
+func adoptable(have, vpn, wanted []string) bool {
+	return !slices.ContainsFunc(vpn, func(id string) bool { return !adguard.HasID(have, id) }) &&
+		!slices.ContainsFunc(have, func(id string) bool { return !adguard.HasID(wanted, id) })
+}
+
 // clientAddrs are every address a client's traffic can come from.
 func clientAddrs(st model.Settings, c model.Client) []netip.Addr {
 	addrs := []netip.Addr{c.IPv4}
@@ -353,8 +362,8 @@ func refusalText(err error) string {
 }
 
 // syncRound makes the persistent clients in AdGuard Home match Drawbridge's clients, changing only
-// the ones Drawbridge made. Those are the ones it has a record of, and the ones whose addresses are
-// exactly a client's. Nothing else is edited or deleted.
+// the ones Drawbridge made. Those are the ones it has a record of, and the ones with a client's
+// name and addresses (adoptable). Nothing else is edited or deleted.
 func (s *Service) syncRound(ctx context.Context, c *adguard.Client) (passResult, error) {
 	var res passResult
 	st, err := s.Store.Settings(ctx)
@@ -433,13 +442,18 @@ func (s *Service) syncRound(ctx context.Context, c *adguard.Client) (passResult,
 				}
 			}
 		} else if n := byName(cl.Name); n != nil {
-			if !adguard.SameIDs(n.IDs, ids) {
+			if !adoptable(n.IDs, wantedIDs(model.Settings{}, cl), ids) {
 				conflict(cl, nameTaken(cl, cl.Name))
 				continue
 			}
-			// Same name, same addresses: this is it, from before the record, or a restored database.
-			if err := save(cl, n.Name, ids); err != nil {
+			// Same name, its addresses: this is it, from before the record, or a restored database.
+			// The record is of what's there, so that the next round adds what's missing.
+			if err := save(cl, n.Name, n.IDs); err != nil {
 				return res, err
+			}
+			if !adguard.SameIDs(n.IDs, ids) {
+				res.changed = true
+				continue
 			}
 			res.synced++
 			continue

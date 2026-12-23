@@ -28,6 +28,23 @@ func (s *Settings) UseGlobalPrefix(p netip.Prefix) {
 	s.GlobalPrefixes = prefixes
 }
 
+// KeepGlobalIdentity carries over from current what undoing a change mustn't lose, into the
+// settings to restore: the tag, if these have none, and the prefixes they don't know, after
+// their own and up to MaxGlobalPrefixes. A client may have been handed a config with an
+// address made from them. Whether global IPv6 is on stays as restored.
+func (s *Settings) KeepGlobalIdentity(current Settings) {
+	if s.GlobalTag == 0 {
+		s.GlobalTag = current.GlobalTag
+	}
+	prefixes := slices.Clone(s.GlobalPrefixes)
+	for _, p := range current.GlobalPrefixes {
+		if len(prefixes) < MaxGlobalPrefixes && !slices.Contains(prefixes, p) {
+			prefixes = append(prefixes, p)
+		}
+	}
+	s.GlobalPrefixes = prefixes
+}
+
 // globalPools returns the pool of every prefix, the most recent first. A prefix that has no
 // pool, because it isn't valid or there's no tag yet, is left out; Validate refuses the
 // former.

@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"log/slog"
 	"maps"
 	"net/netip"
@@ -325,12 +326,40 @@ func TestFollowStartsOverForAnotherCandidate(t *testing.T) {
 	}
 }
 
-func TestFollowKeepsThePrefixWithNone(t *testing.T) {
+// A new prefix that sorts earlier doesn't take the place of the one already waited for.
+func TestFollowKeepsItsCandidate(t *testing.T) {
 	s, clk := followEnv(t)
+	uplink(s, prefixC)
+	tick(s, clk, 0)
+	uplink(s, prefixB, prefixC)
+	tick(s, clk, 4*time.Minute)
+	tick(s, clk, time.Minute)
+	if got := current(t, s); got != prefixC {
+		t.Errorf("prefix: %v, want %v", got, prefixC)
+	}
+}
+
+func TestFollowKeepsThePrefixWithNone(t *testing.T) {
+	s, clk, path := newTestServiceDB(t)
+	uplink(s, prefixA)
+	setGlobal(t, s, web(context.Background(), "admin"), true)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	// written is when the settings row was last written.
+	written := func() (at string) {
+		t.Helper()
+		if err := db.QueryRow(`SELECT updated_at FROM server WHERE id = 1`).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
 	uplink(s, prefixB)
 	tick(s, clk, 0)
 	uplink(s)
-	before := len(kinds(t, s))
+	before, saved := len(kinds(t, s)), written()
 	for range 60 {
 		tick(s, clk, time.Minute)
 	}
@@ -340,11 +369,19 @@ func TestFollowKeepsThePrefixWithNone(t *testing.T) {
 	if after := kinds(t, s); len(after) != before {
 		t.Errorf("events: %v", after[before:])
 	}
+	if now := written(); now != saved {
+		t.Errorf("the settings were written: %s, then %s", saved, now)
+	}
 	// And the clock started over meanwhile.
 	uplink(s, prefixB)
 	tick(s, clk, 0)
 	if got := current(t, s); got != prefixA {
 		t.Errorf("adopted at once: %v", got)
+	}
+	// A write does show: the prefix is adopted in the end.
+	tick(s, clk, 5*time.Minute)
+	if written() == saved {
+		t.Error("adopting a prefix didn't change updated_at, so it proves nothing")
 	}
 }
 
@@ -398,16 +435,26 @@ func TestFollowWaitsForAPendingChange(t *testing.T) {
 	}
 }
 
-// Undoing a change on probation that also turned global IPv6 on turns it off again.
-func TestUndoneGlobalIPv6NudgesTheSync(t *testing.T) {
+// Undoing a change on probation that also turned global IPv6 on turns it off again, and keeps
+// the tag and the prefix: a client may have been handed a config with its address meanwhile.
+func TestUndoneGlobalIPv6KeepsTheTagAndPrefix(t *testing.T) {
 	s, _ := newTestService(t)
 	ctx := web(context.Background(), "admin")
+	c, _, err := s.AddClient(ctx, "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
 	uplink(s, prefixA)
 	on := true
 	patch := portPatch(51999, true)
 	patch.GlobalIPv6 = &on
-	if _, applied, err := s.UpdateSettings(ctx, patch); err != nil || applied.Pending == nil {
+	st, applied, err := s.UpdateSettings(ctx, patch)
+	if err != nil || applied.Pending == nil {
 		t.Fatalf("update: %v", err)
+	}
+	addr, _ := st.GlobalAddr(c)
+	if have, err := s.WG.Proxies(); err != nil || len(have) != 1 {
+		t.Fatalf("proxy entries while on: %v, %v", have, err)
 	}
 	<-s.nudges()
 	if _, _, err := s.RevertChange(ctx); err != nil {
@@ -417,6 +464,22 @@ func TestUndoneGlobalIPv6NudgesTheSync(t *testing.T) {
 	case <-s.nudges():
 	default:
 		t.Error("AdGuard Home's sync wasn't nudged")
+	}
+	undone := settings(t, s)
+	if undone.GlobalIPv6 || undone.ListenPort == 51999 || undone.GlobalTag != st.GlobalTag ||
+		!slices.Equal(undone.GlobalPrefixes, []netip.Prefix{prefixA}) {
+		t.Errorf("undone: on %v, port %d, tag %#x (want %#x), prefixes %v",
+			undone.GlobalIPv6, undone.ListenPort, undone.GlobalTag, st.GlobalTag, undone.GlobalPrefixes)
+	}
+	if ips := peerAddrs(t, s, c); !slices.Contains(ips, addr.String()+"/128") {
+		t.Errorf("the peer's addresses %v lack %v", ips, addr)
+	}
+	if have, err := s.WG.Proxies(); err != nil || len(have) != 0 {
+		t.Errorf("proxy entries left: %v, %v", have, err)
+	}
+	setGlobal(t, s, ctx, true)
+	if got := clientStatus(t, s, "phone").GlobalIPv6; got != addr {
+		t.Errorf("on again: %v, want %v", got, addr)
 	}
 }
 
