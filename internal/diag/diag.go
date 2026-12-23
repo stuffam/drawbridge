@@ -101,6 +101,12 @@ type Input struct {
 	FirewallLoaded  bool
 	FirewallDiffers bool
 	FirewallErr     error
+	// GlobalIPv6 is whether clients are given public IPv6 addresses, and GlobalPrefix the /64
+	// they come from now. GlobalStale counts the clients whose config is outdated while a
+	// former prefix is kept, so they may still be using an address from it.
+	GlobalIPv6   bool
+	GlobalPrefix netip.Prefix
+	GlobalStale  int
 }
 
 // DNSResult is one test query to one of the server's own resolver addresses.
@@ -143,6 +149,7 @@ func Run(ctx context.Context, h Host, in Input) []Check {
 		e.forwarding(),
 		e.uplink(),
 		e.acceptRA(),
+		e.globalIPv6(),
 		e.subnetOverlap(),
 		e.firewallTable(),
 		e.hostFirewall(),

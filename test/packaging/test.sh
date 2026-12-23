@@ -139,9 +139,9 @@ stop)
 esac
 exit 0
 EOF
-for tool in sysctl modprobe; do
-	printf '#!/bin/sh\nexit 0\n' >"$work/bin/$tool"
-done
+printf '#!/bin/sh\nexit 0\n' >"$work/bin/modprobe"
+# A host with IPv6 disabled has no net.ipv6 keys, so sysctl fails: the fail/sysctl marker.
+printf '#!/bin/sh\n[ ! -e "$FAKE_SYSTEMCTL_STATE/fail/sysctl" ]\n' >"$work/bin/sysctl"
 # No waiting: a test that needs the daemon's socket has it already, and one that doesn't would
 # otherwise wait the full 10 seconds for it. The calls say whether the scripts waited.
 cat >"$work/bin/sleep" <<'EOF'
@@ -157,7 +157,8 @@ chmod +x "$work/bin/"*
 build() {
 	local dir=$work/pkg-$1
 	mkdir -p "$dir/DEBIAN" "$dir/usr/bin" "$dir/usr/lib/drawbridge" "$dir/usr/lib/systemd/system" \
-		"$dir/usr/lib/sysusers.d"
+		"$dir/usr/lib/sysusers.d" "$dir/usr/lib/sysctl.d"
+	cp "$root/packaging/sysctl/90-drawbridge.conf" "$dir/usr/lib/sysctl.d/"
 	cat >"$dir/DEBIAN/control" <<EOF
 Package: drawbridge
 Version: $1
@@ -259,6 +260,8 @@ first_install() {
 	install_pkg 1.0.0
 	expect "dpkg succeeds" [ "$rc" = 0 ]
 	expect "the package is configured" configured
+	expect "proxy NDP is turned on at boot, for global IPv6" \
+		grep -qxF 'net.ipv6.conf.all.proxy_ndp = 1' /usr/lib/sysctl.d/90-drawbridge.conf
 	expect "the units are enabled together" called "enable $tunnel $daemon"
 	expect "the tunnel is enabled" enabled $tunnel
 	expect "the daemon is enabled" enabled $daemon
@@ -280,6 +283,16 @@ first_install_daemon_fails() {
 	expect_not "the daemon isn't running" active $daemon
 	expect_not "nothing waits for a socket that won't come" called_like '^sleep'
 	expect_not "no setup token is shown" said "setup token"
+}
+
+first_install_sysctl_fails() {
+	touch "$state/fail/sysctl"
+	install_pkg 1.0.0
+	expect "dpkg succeeds" [ "$rc" = 0 ]
+	expect "the package is configured, not half-configured" configured
+	expect "the message says what happened" said "it's enabled at the next boot"
+	expect "the tunnel is up" active $tunnel
+	expect "the daemon is up" active $daemon
 }
 
 # ---- upgrades and downgrades ----
@@ -496,6 +509,7 @@ install_after_purge_disabled() {
 
 run "a first install enables both units, starts them, and shows the setup token" first_install
 run "a first install whose daemon won't start still configures the package" first_install_daemon_fails
+run "a first install whose sysctls can't all be set still configures the package" first_install_sysctl_fails
 run "an upgrade restarts the daemon, and leaves the tunnel and the enabled state alone" upgrade_both_running
 run "an upgrade starts an enabled tunnel that had stopped" upgrade_stopped_tunnel
 run "an upgrade keeps a stopped daemon the admin disabled off" upgrade_daemon_disabled stopped

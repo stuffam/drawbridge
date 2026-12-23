@@ -31,6 +31,10 @@ func (s *Service) Diagnose(ctx context.Context) ([]diag.Check, error) {
 		IPv6:         st.IPv6,
 		EndpointHost: st.EndpointHost,
 		DNS:          st.DNS,
+		GlobalIPv6:   st.GlobalIPv6,
+	}
+	if st.GlobalIPv6 && len(st.GlobalPrefixes) > 0 {
+		in.GlobalPrefix = st.GlobalPrefixes[0]
 	}
 	switch dev, err := s.WG.Device(st.Interface); {
 	case err == nil:
@@ -38,11 +42,20 @@ func (s *Service) Diagnose(ctx context.Context) ([]diag.Check, error) {
 	case !errors.Is(err, wg.ErrNoDevice):
 		in.TunnelErr = err
 	}
-	if s.Rec != nil && s.Rec.Firewall != nil {
-		clients, err := s.Store.Clients(ctx)
-		if err != nil {
-			return nil, err
+	clients, err := s.Store.Clients(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// An outdated config can have another cause, so it only says something about addresses
+	// while a former prefix is kept.
+	if st.GlobalIPv6 && len(st.FormerGlobalPools()) > 0 {
+		for _, c := range clients {
+			if configOutdated(st, c) {
+				in.GlobalStale++
+			}
 		}
+	}
+	if s.Rec != nil && s.Rec.Firewall != nil {
 		if state, err := s.Rec.FirewallState(ctx, st, clients); err != nil {
 			in.FirewallErr = err
 		} else {

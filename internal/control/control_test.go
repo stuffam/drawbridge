@@ -177,7 +177,7 @@ func TestDiagnostics(t *testing.T) {
 			t.Errorf("check %+v lacks a name or a detail", c)
 		}
 	}
-	if len(d.Checks) != 13 || statuses["tunnel"] != "pass" {
+	if len(d.Checks) != 14 || statuses["tunnel"] != "pass" {
 		t.Fatalf("with the tunnel up: %d checks, %v", len(d.Checks), statuses)
 	}
 
