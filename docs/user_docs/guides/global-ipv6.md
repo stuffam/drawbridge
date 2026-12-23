@@ -113,8 +113,8 @@ while the setting was on shows as **outdated** until you give it a new one. If y
 on again under the same prefix, every client gets its old address back.
 
 Drawbridge remembers which clients you allowed connections to. When you turn the setting on again,
-they're allowed again, so check **Allow Inbound Connections** on their pages if that isn't what you
-want.
+they're allowed again. If that isn't what you want, uncheck **Allow Inbound Connections** on their
+pages.
 
 ## If It Doesn't Work
 
