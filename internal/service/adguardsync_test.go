@@ -88,7 +88,7 @@ func (e *syncEnv) names() []string {
 	return out
 }
 
-func idsOf(c model.Client) []string { return wantedIDs(c) }
+func idsOf(c model.Client) []string { return wantedIDs(model.Settings{}, c) }
 
 func TestSyncNamesNewClients(t *testing.T) {
 	e := newSyncEnv(t)
@@ -123,6 +123,38 @@ func TestSyncNamesNewClients(t *testing.T) {
 	added := e.events("integration.adguard_name_added")
 	if len(added) != 2 || added[0].Category != CategorySystem || added[0].ClientName == "" || added[0].Data["ids"] == "" {
 		t.Errorf("events = %+v", added)
+	}
+}
+
+// A client's global addresses, former ones too, are among its ids.
+func TestSyncIncludesGlobalAddresses(t *testing.T) {
+	e := newSyncEnv(t)
+	phone := e.addClient("phone")
+	e.pass()
+
+	uplink(e.s, prefixA)
+	setGlobal(t, e.s, e.ctx, true)
+	e.pass()
+	st := settings(t, e.s)
+	addr, _ := st.GlobalAddr(phone)
+	p, _ := e.fake.Client("phone")
+	want := []string{phone.IPv4.String(), phone.IPv6.String(), addr.String()}
+	if !adguard.SameIDs(p.IDs, want) {
+		t.Fatalf("on: ids %v, want %v", p.IDs, want)
+	}
+
+	uplink(e.s, prefixB)
+	tick(e.s, e.clk, 0)
+	tick(e.s, e.clk, 5*time.Minute)
+	e.pass()
+	st = settings(t, e.s)
+	now, _ := st.GlobalAddr(phone)
+	want = append(want, now.String())
+	if p, _ = e.fake.Client("phone"); now == addr || !adguard.SameIDs(p.IDs, want) {
+		t.Errorf("after the prefix changed: ids %v, want %v", p.IDs, want)
+	}
+	if st := e.status(); st.State != SyncOK || len(st.Conflicts) != 0 || st.Synced != 1 {
+		t.Errorf("status = %+v", st)
 	}
 }
 
@@ -583,11 +615,11 @@ func TestRemovingTheConnectionForgetsTheSync(t *testing.T) {
 
 func TestWantedIDsFollowTheClientsAddresses(t *testing.T) {
 	c := model.Client{IPv4: netip.MustParseAddr("10.8.0.5"), IPv6: netip.MustParseAddr("fd00::5")}
-	if got := wantedIDs(c); !slices.Equal(got, []string{"10.8.0.5", "fd00::5"}) {
+	if got := wantedIDs(model.Settings{}, c); !slices.Equal(got, []string{"10.8.0.5", "fd00::5"}) {
 		t.Errorf("wantedIDs = %v", got)
 	}
 	c.IPv6 = netip.Addr{}
-	if got := wantedIDs(c); !slices.Equal(got, []string{"10.8.0.5"}) {
+	if got := wantedIDs(model.Settings{}, c); !slices.Equal(got, []string{"10.8.0.5"}) {
 		t.Errorf("without IPv6: %v", got)
 	}
 }

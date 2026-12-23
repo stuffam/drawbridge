@@ -68,6 +68,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 	snapshotKeep := flags.Int("snapshot-keep", snapshot.DefaultKeep, "how many nightly database snapshots to keep")
 	safeApplyWindow := flags.Duration("safe-apply-window", service.DefaultSafeApplyWindow,
 		"how long a settings change that could lock the admin out (the listen port, removing an admin source) waits to be kept before it's undone")
+	globalSettle := flags.Duration("global-prefix-settle", service.DefaultGlobalPrefixSettle,
+		"how long a new global IPv6 prefix on the uplink waits before clients' addresses move to it")
 	tlsDir := flags.String("tls-dir", "", "`directory` of the web UI's TLS certificate (default: tls/ next to the database)")
 	backend := flags.String("backend", "kernel", "WireGuard `backend`: kernel, or fake to develop the web UI without root or WireGuard (nothing reaches the kernel)")
 	pos, err := parseArgs(flags, args)
@@ -114,6 +116,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 	svc.TrafficHourlyRetention = *trafficHourlyRetention
 	svc.SecretKeyPath = *secret
 	svc.SafeApplyWindow = *safeApplyWindow
+	svc.GlobalPrefixSettle = *globalSettle
 	svc.SnapshotDir = snapshot.Dir(*dbPath)
 	svc.SnapshotKeep = *snapshotKeep
 	// The service reads zero as "a day", so that a bare one has the default; off is negative.
@@ -428,6 +431,8 @@ func (d daemon) driftLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			// First, so that the reconcile has an adopted prefix already.
+			d.svc.FollowGlobalPrefix(ctx)
 			d.svc.Sync(ctx)
 			d.svc.PruneSessions(ctx)
 		}

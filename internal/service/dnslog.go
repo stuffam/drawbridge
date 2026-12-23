@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/stuffam/drawbridge/internal/adguard"
-	"github.com/stuffam/drawbridge/internal/model"
 	"github.com/stuffam/drawbridge/internal/store"
 )
 
@@ -67,16 +66,15 @@ func (s *Service) ClientDNSLog(ctx context.Context, ref store.Ref, limit int) (D
 	if !ok || in.Kind != store.KindAdGuard || !in.Enabled {
 		return DNSLog{State: DNSLogOff, Queries: []adguard.Query{}}, nil
 	}
-	return s.readDNSLog(ctx, in, c, limit), nil
+	st, err := s.Store.Settings(ctx)
+	if err != nil {
+		return DNSLog{}, err
+	}
+	return s.readDNSLog(ctx, in, clientAddrs(st, c), limit), nil
 }
 
-func (s *Service) readDNSLog(ctx context.Context, in store.DNSIntegration, c model.Client, limit int) DNSLog {
-	res := DNSLog{State: DNSLogOK, BaseURL: in.BaseURL, Queries: []adguard.Query{}}
-	addrs := []netip.Addr{c.IPv4}
-	if c.IPv6.IsValid() {
-		addrs = append(addrs, c.IPv6)
-	}
-	res.Addresses = addrs
+func (s *Service) readDNSLog(ctx context.Context, in store.DNSIntegration, addrs []netip.Addr, limit int) DNSLog {
+	res := DNSLog{State: DNSLogOK, BaseURL: in.BaseURL, Queries: []adguard.Query{}, Addresses: addrs}
 	fail := func(msg string) DNSLog {
 		res.State, res.Error = DNSLogError, msg
 		return res

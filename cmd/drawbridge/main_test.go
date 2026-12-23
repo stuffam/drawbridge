@@ -166,6 +166,35 @@ func newFakeEnv(t *testing.T) *fakeEnv {
 	return &fakeEnv{store: st, wg: backend, rec: rec, svc: svc, socket: filepath.Join(dir, "control.sock")}
 }
 
+// The daemon's drift loop follows the uplink's global prefix, before it reconciles.
+func TestDriftLoopFollowsTheGlobalPrefix(t *testing.T) {
+	env := newFakeEnv(t)
+	var prefix atomic.Pointer[netip.Prefix]
+	first, second := netip.MustParsePrefix("2001:db8:1234:5600::/64"), netip.MustParsePrefix("2001:db8:ffff:1::/64")
+	prefix.Store(&first)
+	env.rec.Global = func() []lan.GlobalPrefix {
+		return []lan.GlobalPrefix{{Interface: "eth0", Prefix: *prefix.Load()}}
+	}
+	env.svc.GlobalPrefixSettle = time.Millisecond
+	on := true
+	if _, _, err := env.svc.UpdateSettings(context.Background(), service.SettingsPatch{GlobalIPv6: &on}); err != nil {
+		t.Fatal(err)
+	}
+	prefix.Store(&second)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		daemon{svc: env.svc, drift: 10 * time.Millisecond, log: discard}.driftLoop(ctx)
+	}()
+	defer func() { cancel(); <-done }()
+	waitFor(t, func() bool {
+		st, err := env.svc.Settings(context.Background())
+		return err == nil && st.GlobalPrefixes[0] == second
+	})
+}
+
 // startDaemon runs the daemon with the fake service and returns once it's ready.
 func startDaemon(t *testing.T, env *fakeEnv) string {
 	t.Helper()

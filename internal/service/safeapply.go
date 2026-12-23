@@ -159,6 +159,9 @@ func (s *Service) undoLocked(ctx context.Context, timedOut bool) (PendingChange,
 		data["reason"] = "not kept within " + s.safeApplyWindow().String()
 	}
 	s.record(ctx, e)
+	if res.Changes["global_ipv6"] != "" {
+		s.nudgeAdGuard()
+	}
 	return *pendingFrom(res.Probation), s.apply(ctx, "the undone settings"), nil
 }
 

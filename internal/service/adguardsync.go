@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"sort"
 	"strings"
@@ -314,13 +315,23 @@ type passResult struct {
 	changed bool
 }
 
-// wantedID is the address ids a client has in AdGuard Home: its VPN addresses.
-func wantedIDs(c model.Client) []string {
-	ids := []string{c.IPv4.String()}
-	if c.IPv6.IsValid() {
-		ids = append(ids, c.IPv6.String())
+// wantedIDs is the address ids a client has in AdGuard Home: its VPN addresses and its global
+// ones, under former prefixes too, because a client with an older config still uses them.
+func wantedIDs(st model.Settings, c model.Client) []string {
+	var ids []string
+	for _, a := range clientAddrs(st, c) {
+		ids = append(ids, a.String())
 	}
 	return ids
+}
+
+// clientAddrs are every address a client's traffic can come from.
+func clientAddrs(st model.Settings, c model.Client) []netip.Addr {
+	addrs := []netip.Addr{c.IPv4}
+	if c.IPv6.IsValid() {
+		addrs = append(addrs, c.IPv6)
+	}
+	return append(addrs, st.GlobalAddrs(c)...)
 }
 
 // fatal means the pass can't go on: AdGuard Home didn't answer, refused the account, or broke.
@@ -346,6 +357,10 @@ func refusalText(err error) string {
 // exactly a client's. Nothing else is edited or deleted.
 func (s *Service) syncRound(ctx context.Context, c *adguard.Client) (passResult, error) {
 	var res passResult
+	st, err := s.Store.Settings(ctx)
+	if err != nil {
+		return res, err
+	}
 	clients, err := s.Store.Clients(ctx)
 	if err != nil {
 		return res, err
@@ -401,7 +416,7 @@ func (s *Service) syncRound(ctx context.Context, c *adguard.Client) (passResult,
 	wanted := make(map[string]bool, len(clients))
 	for _, cl := range clients {
 		wanted[cl.ID] = true
-		ids := wantedIDs(cl)
+		ids := wantedIDs(st, cl)
 		rec, hasRec := records[cl.ID]
 
 		// The client Drawbridge made for this one, if there is one: by the name it gave, or, when

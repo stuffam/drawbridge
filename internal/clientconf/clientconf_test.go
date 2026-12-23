@@ -76,6 +76,31 @@ PersistentKeepalive = 25
 	}
 }
 
+func TestRenderGlobalIPv6(t *testing.T) {
+	s, c := fixture(t)
+	s.GlobalIPv6, s.GlobalTag = true, 0xa1b2c3d4
+	s.GlobalPrefixes = []netip.Prefix{netip.MustParsePrefix("2001:db8:1234:5600::/64"),
+		netip.MustParsePrefix("2001:db8:ffff:1::/64")}
+	got, err := Render(s, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The current prefix's address only, not a former one's.
+	want := "\nAddress = 10.8.0.23/32, fd3a:5c1e:92b0:1::23/128, 2001:db8:1234:5600:a1b2:c3d4:0:23/128\n"
+	if !strings.Contains(got, want) {
+		t.Fatalf("got:\n%s\nwant the line %q", got, want)
+	}
+
+	off, c := fixture(t)
+	before, err := Fingerprint(off, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after, err := Fingerprint(s, c); err != nil || after == before {
+		t.Errorf("the fingerprint didn't change: %v", err)
+	}
+}
+
 func TestRenderVariants(t *testing.T) {
 	s, c := fixture(t)
 
