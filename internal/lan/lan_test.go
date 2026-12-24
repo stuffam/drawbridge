@@ -228,7 +228,11 @@ func TestSnapshot(t *testing.T) {
 		t.Errorf("Addrs = %v, want %v", got.Addrs, want)
 	}
 
-	if empty := snapshot(nil, nil, nil); len(empty.Uplinks4)+len(empty.Uplinks6)+len(empty.LAN)+len(empty.Addrs) != 0 {
+	if want := []GlobalPrefix{{Interface: "eth0", Prefix: netip.MustParsePrefix("2001:db8:1234:5600::/64")}}; !slices.Equal(got.Global, want) {
+		t.Errorf("Global = %v, want %v", got.Global, want)
+	}
+
+	if empty := snapshot(nil, nil, nil); len(empty.Uplinks4)+len(empty.Uplinks6)+len(empty.LAN)+len(empty.Addrs)+len(empty.Global) != 0 {
 		t.Errorf("an empty host has a snapshot: %+v", empty)
 	}
 }
@@ -244,5 +248,108 @@ func TestStableAddrsDropTemporaryAndDeprecated(t *testing.T) {
 	}
 	if got := plainAddrs(in)[2]; len(got) != 3 {
 		t.Errorf("plainAddrs = %v, want all three", got)
+	}
+}
+
+func TestSelectGlobal(t *testing.T) {
+	const (
+		eth0  = 2
+		wlan0 = 3
+	)
+	names := map[int]string{eth0: "eth0", wlan0: "wlan0"}
+	v4def := netip.PrefixFrom(netip.IPv4Unspecified(), 0)
+	v6def := netip.PrefixFrom(netip.IPv6Unspecified(), 0)
+	lan64 := netip.MustParsePrefix("2001:db8:1234:5600::/64")
+	ula := netip.MustParsePrefix("fd12:3456:789a::/64")
+	def := route{Dst: v6def, Links: []int{eth0}, Gateway: true}
+	onLink := func(p netip.Prefix, link int) route { return route{Dst: p, Links: []int{link}} }
+	host := func(s string) addrInfo { return addrInfo{Addr: netip.MustParseAddr(s)} }
+	slaac := host("2001:db8:1234:5600::10")
+
+	want := []GlobalPrefix{{Interface: "eth0", Prefix: lan64}}
+	for _, tc := range []struct {
+		name   string
+		routes []route
+		addrs  map[int][]addrInfo
+		names  map[int]string
+		want   []GlobalPrefix
+	}{
+		{"a SLAAC /64 on the uplink",
+			[]route{def, onLink(lan64, eth0)},
+			map[int][]addrInfo{eth0: {slaac, host("fe80::10")}}, names, want},
+		{"a ULA /64 beside it",
+			[]route{def, onLink(lan64, eth0), onLink(ula, eth0)},
+			map[int][]addrInfo{eth0: {slaac, host("fd12:3456:789a::10")}}, names, want},
+		{"only a temporary address",
+			[]route{def, onLink(lan64, eth0)},
+			map[int][]addrInfo{eth0: {{Addr: slaac.Addr, Temporary: true}}}, names, nil},
+		{"only a deprecated address",
+			[]route{def, onLink(lan64, eth0)},
+			map[int][]addrInfo{eth0: {{Addr: slaac.Addr, Deprecated: true}}}, names, nil},
+		{"no address of the host's in the /64",
+			[]route{def, onLink(lan64, eth0)},
+			map[int][]addrInfo{eth0: {host("fe80::10")}}, names, nil},
+		{"a /64 on an interface without the default route",
+			[]route{def, onLink(lan64, wlan0)},
+			map[int][]addrInfo{wlan0: {slaac}}, names, nil},
+		{"only the IPv4 default route on the interface",
+			[]route{{Dst: v4def, Links: []int{eth0}, Gateway: true}, onLink(lan64, eth0)},
+			map[int][]addrInfo{eth0: {slaac}}, names, nil},
+		{"a /56 on-link",
+			[]route{def, onLink(netip.MustParsePrefix("2001:db8:1234:5600::/56"), eth0)},
+			map[int][]addrInfo{eth0: {slaac}}, names, nil},
+		{"a /64 reached through a gateway",
+			[]route{def, {Dst: lan64, Links: []int{eth0}, Gateway: true}},
+			map[int][]addrInfo{eth0: {slaac}}, names, nil},
+		{"an interface name nftables couldn't take",
+			[]route{def, onLink(lan64, eth0)},
+			map[int][]addrInfo{eth0: {slaac}}, map[int]string{eth0: `eth"0`}, nil},
+		{"two uplinks, sorted by interface and then prefix, each once",
+			[]route{
+				{Dst: v6def, Links: []int{wlan0, eth0}, Gateway: true},
+				onLink(netip.MustParsePrefix("2001:db8:1234:5601::/64"), wlan0),
+				onLink(netip.MustParsePrefix("2001:db8:1234:5602::/64"), eth0),
+				onLink(lan64, eth0),
+				onLink(lan64, eth0), // the same route at another metric
+			},
+			map[int][]addrInfo{
+				eth0:  {slaac, host("2001:db8:1234:5602::10")},
+				wlan0: {host("2001:db8:1234:5601::10")},
+			}, names,
+			[]GlobalPrefix{
+				{Interface: "eth0", Prefix: lan64},
+				{Interface: "eth0", Prefix: netip.MustParsePrefix("2001:db8:1234:5602::/64")},
+				{Interface: "wlan0", Prefix: netip.MustParsePrefix("2001:db8:1234:5601::/64")},
+			}},
+		{"the uplink with the lower metric first, whatever its name",
+			[]route{
+				{Dst: v6def, Links: []int{wlan0}, Gateway: true, Metric: 1024},
+				{Dst: v6def, Links: []int{eth0}, Gateway: true, Metric: 200},
+				{Dst: v6def, Links: []int{wlan0}, Gateway: true, Metric: 100},
+				// An IPv4 default route's metric says nothing about IPv6.
+				{Dst: v4def, Links: []int{eth0}, Gateway: true, Metric: 50},
+				onLink(lan64, eth0),
+				onLink(netip.MustParsePrefix("2001:db8:1234:5601::/64"), wlan0),
+			},
+			map[int][]addrInfo{eth0: {slaac}, wlan0: {host("2001:db8:1234:5601::10")}}, names,
+			[]GlobalPrefix{
+				{Interface: "wlan0", Prefix: netip.MustParsePrefix("2001:db8:1234:5601::/64")},
+				{Interface: "eth0", Prefix: lan64},
+			}},
+		{"one /64 on two uplinks, the preferred one first",
+			[]route{
+				{Dst: v6def, Links: []int{eth0}, Gateway: true, Metric: 200},
+				{Dst: v6def, Links: []int{wlan0}, Gateway: true, Metric: 100},
+				onLink(lan64, eth0),
+				onLink(lan64, wlan0),
+			},
+			map[int][]addrInfo{eth0: {slaac}, wlan0: {host("2001:db8:1234:5600::11")}}, names,
+			[]GlobalPrefix{{Interface: "wlan0", Prefix: lan64}, {Interface: "eth0", Prefix: lan64}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := selectGlobal(tc.routes, tc.addrs, tc.names); !slices.Equal(got, tc.want) {
+				t.Errorf("selectGlobal = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

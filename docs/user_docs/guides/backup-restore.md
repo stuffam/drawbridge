@@ -93,6 +93,9 @@ What a restore does:
   new recovery codes.
 - A backup from an older Drawbridge is brought up to date. One from a newer Drawbridge is
   refused: upgrade first.
+- If the backup is from before you turned on [Global IPv6](global-ipv6.md), clients whose config has
+  a public address need their config again, even if they aren't shown as **outdated**. The backup
+  doesn't know those addresses, and turning the setting on again gives out new ones.
 - What it replaced is kept next to it: `drawbridge.db.before-restore-<time>` (with its `-wal` and
   `-shm` files, if it had them) and `secret.key.before-restore-<time>`. They're a way back if
   you restored the wrong file. **Delete them once you've checked that everything works**: the old

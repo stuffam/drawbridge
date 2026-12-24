@@ -29,21 +29,23 @@ running Debian 13 (reference platform). `wg-easy` is the feature reference; no c
     to 90 d stored), filtered log with CSV export, settings (60 s safe-apply rollback bar, server
     key rotation), System page (diagnostics, encrypted backup, snapshot list, TLS cert), Account
     page, Help icon, and post-upgrade reload bar (`NewVersionBar`).
+  - Unreleased: global IPv6 for clients (D14, off by default): public addresses from the LAN's /64
+    by proxy NDP, inbound blocked per client.
   - Optional AdGuard Home integration (REST client, name sync, per-client query log).
-  - Operations & releases: 13-check `doctor`, encrypted backups + nightly/pre-migration snapshots,
-    schema upgrade matrix (`storetest` schemas 1–11 + `make test-upgrade`), state-preserving
+  - Operations & releases: 14-check `doctor`, encrypted backups + nightly/pre-migration snapshots,
+    schema upgrade matrix (`storetest` schemas 1–12 + `make test-upgrade`), state-preserving
     `.deb` maintainer scripts (`make test-packaging`), reproducible GitHub release pipeline
     (`release.yml`, SBOMs, `SHA256SUMS`, `scripts/install.sh`), and versioned docs at
     <https://stuffam.github.io/drawbridge/>.
 - **Remaining (`docs/PLAN.md` §14):** M5 router setup guide and remaining real-hardware checks in
   `docs/MANUAL_CHECKLIST.md`; M6 extras (one-time links, client expiry/timed pause, per-client
-  access policies, routed GUA IPv6 / NDP proxy / routed IPv4, ACME DNS-01, AdGuard Home per-client
+  access policies, a routed IPv6 /64, routed IPv4, ACME DNS-01, AdGuard Home per-client
   ad-blocking & DNS rewrites, Pi-hole v6).
 
 ## Before Writing Code
 
 1. Read `docs/PLAN.md` first — it is the target spec, **not** what is built. Verify in code.
-2. Read relevant ADRs in `docs/adr/` (D1–D13, indexed in `docs/adr/README.md`).
+2. Read relevant ADRs in `docs/adr/` (D1–D14, indexed in `docs/adr/README.md`).
 3. Check `docs/MANUAL_CHECKLIST.md` for what actually ran on hardware (`[UNVERIFIED]`,
    `[VERIFIED …]`, `[NEXT]`), and keep its tags current when changing behavior a step covers.
 4. Update `docs/PLAN.md` (§3, §16) in the same PR when decisions change: reversals add a
@@ -72,7 +74,7 @@ make version            # print version string for current HEAD
 make release-files      # build packages, SBOMs, install.sh, SHA256SUMS in dist/release/
 make test-release       # test release helper scripts (git; dpkg-deb for part)
 make test-install       # test scripts/install.sh against a fake release page (Debian dpkg)
-make test-integration   # kernel WireGuard tests in netns (Linux root, IPv6, wireguard module)
+make test-integration   # kernel WireGuard tests in netns (root; without it, see CLAUDE.md)
 make test-upgrade       # upgrade test from older commits in test/integration/upgrade-from.txt
 make test-packaging     # real dpkg + fake systemctl (throwaway Debian container only)
 make docs               # docs unit tests, strict Zensical build into site/, list depth check
@@ -125,7 +127,7 @@ docker run --rm -v "$PWD":/work:ro -e DRAWBRIDGE_PACKAGING_TEST=1 debian:13-slim
   `client_cmd.go`, `apply_cmd.go`, `doctor_cmd.go`, `backup_cmd.go`, `tls_cmd.go`, `admin_cmd.go`.
 - `internal/` — Core Go packages:
   - `model/` — Domain types and strict validation (`net/netip`, range checks).
-  - `store/` — SQLite store + append-only `migrations/` (`0001`–`0011`) + `storetest/` (test-only
+  - `store/` — SQLite store + append-only `migrations/` (`0001`–`0012`) + `storetest/` (test-only
     historical schema builders and upgrade verifiers).
   - `keys/` — WireGuard keys and at-rest secret sealing; `ipam/` — IPv4/IPv6 client allocation.
   - `wg/` — Kernel WireGuard (`wgctrl` + `netlink`) and fake (`--backend fake`).
@@ -142,7 +144,7 @@ docker run --rm -v "$PWD":/work:ro -e DRAWBRIDGE_PACKAGING_TEST=1 debian:13-slim
   - `lan/` — Uplink on-link LAN detection and admin allowlist; `tlscert/` — self-signed cert,
     live `GetCertificate` `Store`, and `tlscerttest/`.
   - `clientconf/` — `.conf` rendering, `Fingerprint`, terminal QR (`rsc.io/qr`).
-  - `diag/` — 13 health checks behind `diag.Host` (`fs.FS` + hooks, testable via `fstest.MapFS`;
+  - `diag/` — 14 health checks behind `diag.Host` (`fs.FS` + hooks, testable via `fstest.MapFS`;
     unreadable probes skip, never fail).
   - `adguard/` — AdGuard Home REST client + `adguardtest/` realistic fake (always use in tests).
   - `backup/` — Chunked XChaCha20-Poly1305 + Argon2id encrypted backup & atomic `Restore`;
@@ -185,6 +187,11 @@ docker run --rm -v "$PWD":/work:ro -e DRAWBRIDGE_PACKAGING_TEST=1 debian:13-slim
   at boot; stopping or crashing `drawbridge.service` keeps the VPN up.
 - **Own only `table inet drawbridge`.** Never `flush ruleset` or touch other tables; put only
   restrictive rules and NAT in Drawbridge's table (`fwd` is a reserved nftables keyword).
+- **Global IPv6 fails closed.** No proxy NDP entry without the firewall and the pool's route on
+  `wg0`; touch only entries with our tag (`ipam.HasGlobalTag`); never add a pool to the admin
+  allowlist (a former prefix may be a stranger's); only the daemon adopts a prefix. While it has
+  never been on, the ruleset and config fingerprints must not change. Limit: a table something
+  else flushes leaves clients unfiltered until the daemon's next run (30 s; never if it's stopped).
 - **IPv4 and IPv6 stay in lockstep.** Build and test every networking feature for both families.
 - **Never default listening ports to common ports** (53, 80, 443, 3000), including dev/test
   fixtures. Drawbridge uses UDP 51820 and TCP 51821 (exception: `make docs-serve` loopback 8000).
@@ -256,7 +263,8 @@ docker run --rm -v "$PWD":/work:ro -e DRAWBRIDGE_PACKAGING_TEST=1 debian:13-slim
 - Optional at runtime: VPN management works when down; name sync retries in the background.
 - **Never retry a 401 on a timer:** 5 failures block the daemon IP for 15 min. Check
   `refusedLogin.has` before background calls.
-- Name sync touches only Drawbridge-managed clients (or exact name+IP adoption), sets
+- Name sync touches only Drawbridge-managed clients (or adopts one with a client's exact name, both
+  its VPN addresses, and nothing but its own global ones), sets
   `use_global_settings: true` and `use_global_blocked_services: true` on add (else clients bypass
   ad-blocking), and resends all fields on `/update` (full replacement). Test with `adguardtest`.
 
@@ -321,5 +329,5 @@ docker run --rm -v "$PWD":/work:ro -e DRAWBRIDGE_PACKAGING_TEST=1 debian:13-slim
 - **Domain docs:** Single-context repo (`docs/adr/`, optional `CONTEXT.md`). See
   `docs/agents/domain.md`.
 - **Deep references:** `CLAUDE.md` (full verified-facts lab log), `docs/PLAN.md` (spec & roadmap),
-  `docs/adr/README.md` (ADRs D1–D13), `docs/REQUIREMENTS.md` (host/network prerequisites),
+  `docs/adr/README.md` (ADRs D1–D14), `docs/REQUIREMENTS.md` (host/network prerequisites),
   `docs/MANUAL_CHECKLIST.md` (real-hardware verification), `docs/releasing.md` (release process).

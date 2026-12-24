@@ -104,15 +104,20 @@ func MirrorV6(p netip.Prefix, n uint32) (netip.Addr, error) {
 	if p.Bits() != 64 {
 		return netip.Addr{}, fmt.Errorf("%s isn't a /64", p)
 	}
-	// The decimal digits of n read as hexadecimal. n is at most 65534 (a /16), so this
-	// is at most 0x65534 and fits the 64-bit interface ID.
-	id, err := strconv.ParseUint(strconv.FormatUint(uint64(n), 10), 16, 64)
+	id, err := digitsID(n)
 	if err != nil {
 		return netip.Addr{}, err
 	}
 	b := p.Masked().Addr().As16()
 	binary.BigEndian.PutUint64(b[8:], id)
 	return netip.AddrFrom16(b), nil
+}
+
+// digitsID returns n's decimal digits read as hexadecimal: the interface ID that shows host
+// number n. Any uint32 has at most 10 digits, so this is at most 0x4294967295, which fits an
+// interface ID and may not fit a caller's smaller field.
+func digitsID(n uint32) (uint64, error) {
+	return strconv.ParseUint(strconv.FormatUint(uint64(n), 10), 16, 64)
 }
 
 // Allocation is the pair of addresses for one host.

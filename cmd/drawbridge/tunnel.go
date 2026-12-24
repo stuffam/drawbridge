@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/netip"
+	"sync"
 
 	"github.com/stuffam/drawbridge/internal/firewall"
 	"github.com/stuffam/drawbridge/internal/keys"
@@ -81,6 +82,7 @@ func tunnelCmd(ctx context.Context, args []string, stderr io.Writer) int {
 		Log:       log,
 		AdminPort: model.AdminPort,
 		LAN:       detectLAN(log),
+		Global:    detectGlobal(log, lan.DetectGlobal),
 	}
 	if err := runTunnel(ctx, sub, st, rec, log); err != nil {
 		log.Error("tunnel "+sub+" failed", "err", err)
@@ -108,7 +110,10 @@ func runTunnel(ctx context.Context, sub string, st *store.Store, rec *reconcile.
 		log.Info("initialized a new server: new key pair and IPv6 prefix")
 	}
 	res, err := rec.Up(ctx)
-	if err != nil {
+	if errors.As(err, new(*reconcile.GlobalIPv6Error)) {
+		// The VPN works, so the unit doesn't fail. The daemon tries again, and reports it.
+		log.Warn("the tunnel works, but global IPv6 couldn't be applied in full", "err", err)
+	} else if err != nil {
 		return err
 	}
 	s, err := st.Settings(ctx)
@@ -128,6 +133,26 @@ func detectLAN(log *slog.Logger) func() []netip.Prefix {
 		if err != nil {
 			log.Warn("can't detect the LAN's subnets", "err", err)
 		}
+		return ps
+	}
+}
+
+// detectGlobal returns the reconciler's lookup of the uplinks' public IPv6 prefixes, which read
+// reads. If they can't be read, it returns the last answer, so one failed read doesn't take the
+// clients' global addresses away. An answer of none replaces the last one.
+func detectGlobal(log *slog.Logger, read func() ([]lan.GlobalPrefix, error)) func() []lan.GlobalPrefix {
+	// The doctor calls it as well as the reconciler, at any time.
+	var mu sync.Mutex
+	var last []lan.GlobalPrefix
+	return func() []lan.GlobalPrefix {
+		mu.Lock()
+		defer mu.Unlock()
+		ps, err := read()
+		if err != nil {
+			log.Warn("can't detect the uplink's global IPv6 prefix", "err", err)
+			return last
+		}
+		last = ps
 		return ps
 	}
 }

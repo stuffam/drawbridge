@@ -84,6 +84,14 @@ type Settings struct {
 	// AdminAllowed lists extra sources, beyond the LAN, loopback, link-local, and the VPN,
 	// that may reach the admin UI. Each is inside AdminAllowedRanges.
 	AdminAllowed []netip.Prefix
+	// GlobalIPv6 gives clients public IPv6 addresses, borrowed from the uplink's /64.
+	GlobalIPv6 bool
+	// GlobalTag marks this installation's global addresses. It's 0 until GlobalIPv6 is first
+	// turned on, and fixed from then on.
+	GlobalTag uint32
+	// GlobalPrefixes are the uplink /64s that clients' global addresses come from, the most
+	// recent first. The rest are former ones, which configs handed out earlier still use.
+	GlobalPrefixes []netip.Prefix
 }
 
 // NewSettings returns the settings for a new installation.
@@ -165,6 +173,10 @@ func (s Settings) Endpoint() (string, error) {
 
 var ifaceName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
 
+// ValidInterfaceName reports whether name is an interface name Drawbridge accepts: 1–15
+// letters, digits, '.', '_', or '-', which is safe to render into an nftables ruleset.
+func ValidInterfaceName(name string) bool { return ifaceName.MatchString(name) }
+
 // InvalidError marks a validation failure: the input was wrong, not the system.
 type InvalidError struct {
 	Err error
@@ -189,7 +201,7 @@ func invalid(err error) error {
 // Validate checks every setting.
 func (s Settings) Validate() error {
 	var errs []error
-	if !ifaceName.MatchString(s.Interface) {
+	if !ValidInterfaceName(s.Interface) {
 		errs = append(errs, fmt.Errorf("interface name %q must be 1–15 letters, digits, '.', '_', or '-'", s.Interface))
 	}
 	if s.ListenPort == 0 {
@@ -250,6 +262,7 @@ func (s Settings) Validate() error {
 			errs = append(errs, fmt.Errorf("admin source %s must be inside a private range (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), Tailscale's 100.64.0.0/10, or fc00::/7", p))
 		}
 	}
+	errs = append(errs, s.validateGlobal()...)
 	return invalid(errors.Join(errs...))
 }
 
@@ -382,6 +395,9 @@ type Client struct {
 	// was handed out, or the client predates the tracking.
 	ConfigHash        string
 	ConfigDeliveredAt time.Time
+	// InboundIPv6 lets new connections from outside the VPN reach the client's global
+	// addresses.
+	InboundIPv6 bool
 }
 
 // AllowedIPs returns the server-side AllowedIPs for the client: its own addresses.

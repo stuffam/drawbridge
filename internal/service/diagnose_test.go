@@ -5,12 +5,15 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
 
 	"github.com/stuffam/drawbridge/internal/diag"
 	"github.com/stuffam/drawbridge/internal/lan"
+	"github.com/stuffam/drawbridge/internal/model"
+	"github.com/stuffam/drawbridge/internal/store"
 )
 
 // diagHost is a host with nothing wrong that the checks read from a map.
@@ -156,5 +159,73 @@ func TestDiagnoseTestsOnlyTheServersOwnDNSAddresses(t *testing.T) {
 	// IPv4 answers and IPv6 doesn't: one address clients are given goes unanswered.
 	if c := byID(t, checks, "dns"); c.Status != diag.Warn {
 		t.Errorf("dns = %+v, want a warning", c)
+	}
+}
+
+// The doctor hears of clients with an outdated config only while a former prefix is kept,
+// since that's when the old config may be using a former address.
+func TestDiagnoseGlobalIPv6(t *testing.T) {
+	ctx := web(context.Background(), "admin")
+	s, _ := newTestService(t)
+	withEndpoint(t, s, "vpn.example.com")
+	s.Diag = diagHost()
+	s.Diag.FS.(fstest.MapFS)["proc/sys/net/ipv6/conf/all/proxy_ndp"] = &fstest.MapFile{Data: []byte("1\n")}
+	present := prefixA
+	s.Diag.Network = func() (lan.Snapshot, error) {
+		return lan.Snapshot{Uplinks4: []string{"eth0"}, Uplinks6: []string{"eth0"},
+			Global: []lan.GlobalPrefix{{Interface: "eth0", Prefix: present}}}, nil
+	}
+	check := func() diag.Check {
+		t.Helper()
+		checks, err := s.Diagnose(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return byID(t, checks, "global_ipv6")
+	}
+	var clients []model.Client
+	for _, name := range []string{"phone", "laptop"} {
+		c, _, err := s.AddClient(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clients = append(clients, c)
+	}
+	handOut := func(c model.Client) {
+		t.Helper()
+		if _, _, err := s.Config(ctx, store.ByID(c.ID)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if c := check(); c.Status != diag.Skip {
+		t.Fatalf("off: %+v", c)
+	}
+	// Turned on for the first time, the configs handed out before are outdated, but there's no
+	// former prefix for them to be using.
+	handOut(clients[0])
+	uplink(s, prefixA)
+	setGlobal(t, s, ctx, true)
+	if c := check(); c.Status != diag.Pass || !strings.Contains(c.Detail, prefixA.String()) {
+		t.Fatalf("no former prefix: %+v", c)
+	}
+	handOut(clients[0])
+	handOut(clients[1])
+
+	// The prefix changes: both configs are outdated while the old one is kept.
+	setGlobal(t, s, ctx, false)
+	present = prefixB
+	uplink(s, prefixB)
+	setGlobal(t, s, ctx, true)
+	if c := check(); c.Status != diag.Warn || !strings.HasPrefix(c.Detail, "2 clients need") {
+		t.Fatalf("two stale: %+v", c)
+	}
+	handOut(clients[1])
+	if c := check(); c.Status != diag.Warn || !strings.HasPrefix(c.Detail, "1 client needs") {
+		t.Fatalf("one stale: %+v", c)
+	}
+	handOut(clients[0])
+	if c := check(); c.Status != diag.Pass {
+		t.Fatalf("all current: %+v", c)
 	}
 }

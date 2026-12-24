@@ -6,8 +6,8 @@ install: a few of these can leave VPN clients without DNS, or the host without I
 to install are in [Getting started](user_docs/getting-started.md).
 
 After you install, run `sudo drawbridge doctor`. It checks the host for most of what's below (the
-tunnel, forwarding, `accept_ra`, a firewall that drops forwarded traffic, DNS on the VPN
-addresses, the endpoint, the clock, disk space, and the certificate), prints a fix for each
+tunnel, forwarding, `accept_ra`, global IPv6, a firewall that drops forwarded traffic, DNS on the
+VPN addresses, the endpoint, the clock, disk space, and the certificate), prints a fix for each
 problem, and changes nothing. It exits with status 1 if a check failed.
 
 ## What Drawbridge needs
@@ -47,6 +47,11 @@ aren't tested.
   and the AAAA record must point at the host's *stable* address. A "what's my IP" lookup returns
   a temporary (privacy) address that changes about daily; `ip -6 addr show scope global
   -temporary` lists the stable ones.
+- **For global IPv6** (optional, off by default; docs/user_docs/guides/global-ipv6.md): an on-link
+  public /64 on the interface with the host's IPv6 default route, holding an address of the host's
+  that is neither temporary nor deprecated. Any other size is refused. Nothing changes on the
+  router, except its IPv6 firewall if you want connections from the internet to reach a client. The
+  prefix should rarely change, because each new one means new configs for every client.
 
 ## Known roadblocks
 
@@ -100,6 +105,22 @@ sudo sysctl -p /etc/sysctl.d/80-accept-ra.conf
 ```
 
 (Use your interface's name in place of `eth0`.)
+
+### Global IPv6 depends on the network accepting more addresses from one host
+
+With global IPv6 on, the host answers neighbor discovery for its clients' addresses as well as its
+own, from one MAC address. Three things can get in the way. None has been tried on real hardware
+yet (docs/MANUAL_CHECKLIST.md §21):
+
+- **`proxy_ndp` turned off.** The package sets `net.ipv6.conf.all.proxy_ndp` to 1 in
+  `/usr/lib/sysctl.d/90-drawbridge.conf`. A file in `/etc/sysctl.d` can override it, and `drawbridge
+  doctor` fails when it's 0.
+- **A network that limits which addresses a host may use.** A managed switch, an access point, or a
+  hosting provider may filter neighbor discovery or allow each host only its own addresses. Clients
+  with a public address then lose IPv6: replies to them never arrive. Turn the setting off.
+- **A prefix that isn't there yet.** Until the uplink has the prefix, early in boot for example,
+  clients' IPv6 is translated to the host's address, and they get their own back within 30 seconds
+  of the prefix appearing.
 
 ### Host firewalls and Docker can block VPN traffic
 

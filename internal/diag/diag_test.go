@@ -53,6 +53,7 @@ func healthy() *fixture {
 		files: fstest.MapFS{
 			"proc/sys/net/ipv4/ip_forward":           file("1\n"),
 			"proc/sys/net/ipv6/conf/all/forwarding":  file("1\n"),
+			"proc/sys/net/ipv6/conf/all/proxy_ndp":   file("1\n"),
 			"proc/sys/net/ipv6/conf/eth0/forwarding": file("1\n"),
 			"proc/sys/net/ipv6/conf/eth0/accept_ra":  file("2\n"),
 			"sys/module/wireguard/version":           file("1.0.0\n"),
@@ -62,6 +63,7 @@ func healthy() *fixture {
 			Uplinks4: []string{"eth0"},
 			Uplinks6: []string{"eth0"},
 			LAN:      prefixes("192.168.4.0/22", "2001:db8:aaaa:1::/64"),
+			Global:   []lan.GlobalPrefix{{Interface: "eth0", Prefix: netip.MustParsePrefix("2001:db8:aaaa:1::/64")}},
 			Addrs: []lan.HostAddr{
 				{Interface: "eth0", Addr: netip.MustParseAddr("192.168.4.10")},
 				{Interface: "eth0", Addr: netip.MustParseAddr("2001:db8:aaaa:1::10")},
@@ -85,6 +87,8 @@ func healthy() *fixture {
 			DNS:            addrs("10.8.0.1", "fd42:4242:4242::1"),
 			DNSProbes:      []DNSResult{{Address: netip.MustParseAddr("10.8.0.1"), Answered: true}, {Address: netip.MustParseAddr("fd42:4242:4242::1"), Answered: true}},
 			FirewallLoaded: true,
+			GlobalIPv6:     true,
+			GlobalPrefix:   netip.MustParsePrefix("2001:db8:aaaa:1::/64"),
 		},
 	}
 }
@@ -121,8 +125,8 @@ func (f *fixture) check(t *testing.T, id string) Check {
 
 func TestHealthyHostPassesEverything(t *testing.T) {
 	checks := healthy().run()
-	if len(checks) != 13 {
-		t.Fatalf("got %d checks, want 13", len(checks))
+	if len(checks) != 14 {
+		t.Fatalf("got %d checks, want 14", len(checks))
 	}
 	seen := map[string]bool{}
 	for _, c := range checks {
@@ -140,7 +144,7 @@ func TestHealthyHostPassesEverything(t *testing.T) {
 			t.Errorf("%s: a pass has the hint %q", c.ID, c.Hint)
 		}
 	}
-	if p, w, f, s := Summary(checks); p != 13 || w+f+s != 0 {
+	if p, w, f, s := Summary(checks); p != 14 || w+f+s != 0 {
 		t.Errorf("Summary = %d, %d, %d, %d", p, w, f, s)
 	}
 }
@@ -148,6 +152,7 @@ func TestHealthyHostPassesEverything(t *testing.T) {
 func TestEveryFailureCarriesAFix(t *testing.T) {
 	f := healthy()
 	f.in.TunnelUp = false
+	f.files["proc/sys/net/ipv6/conf/all/proxy_ndp"] = file("0")
 	f.in.EndpointHost = ""
 	f.in.DNSProbes = []DNSResult{{Address: netip.MustParseAddr("10.8.0.1"), Detail: "No answer."}}
 	f.files["proc/sys/net/ipv4/ip_forward"] = file("0")
@@ -385,6 +390,58 @@ func TestAcceptRAPassDoesNotClaimTheHostReceivesAdvertisements(t *testing.T) {
 			t.Errorf("accept_ra %s: %q should name the value and the combination that fails", ra, c.Detail)
 		}
 	}
+}
+
+func TestGlobalIPv6Check(t *testing.T) {
+	const ndp = "proc/sys/net/ipv6/conf/all/proxy_ndp"
+	off := func(f *fixture) {
+		f.in.GlobalIPv6, f.in.GlobalPrefix = false, netip.Prefix{}
+		f.files[ndp] = file("0\n")
+	}
+	other := func(f *fixture) {
+		f.snap.Global = []lan.GlobalPrefix{{Interface: "eth0", Prefix: netip.MustParsePrefix("2001:db8:bbbb:1::/64")}}
+	}
+	runCases(t, []tc{
+		{"off", off, "global_ipv6", Skip, "Global IPv6 is off", ""},
+		{"proxy_ndp is 0", func(f *fixture) { f.files[ndp] = file("0\n") }, "global_ipv6", Fail,
+			"proxy_ndp is 0", "sudo sysctl -w net.ipv6.conf.all.proxy_ndp=1"},
+		{"proxy_ndp unreadable", func(f *fixture) { delete(f.files, ndp) }, "global_ipv6", Skip,
+			"Couldn't read net.ipv6.conf.all.proxy_ndp", ""},
+		{"proxy_ndp comes before a missing prefix", func(f *fixture) {
+			f.files[ndp] = file("0\n")
+			f.snap.Global = nil
+		}, "global_ipv6", Fail, "proxy_ndp is 0", "proxy_ndp=1"},
+		{"network unreadable", func(f *fixture) { f.snapErr = errors.New("boom") }, "global_ipv6", Skip, "boom", ""},
+		{"no usable prefix", func(f *fixture) { f.snap.Global = nil }, "global_ipv6", Warn,
+			"The uplink has no usable address in 2001:db8:aaaa:1::/64", "guides/global-ipv6/"},
+		// The prefix can still be on the interface, with its only address deprecated or with no
+		// IPv6 default route there. The hint has to help with either.
+		{"the hint covers a deprecated address", func(f *fixture) { f.snap.Global = nil }, "global_ipv6", Warn,
+			"no usable address", "deprecated"},
+		{"the hint covers a missing default route", func(f *fixture) { f.snap.Global = nil }, "global_ipv6", Warn,
+			"no usable address", "ip -6 route show default"},
+		{"another prefix", other, "global_ipv6", Warn,
+			"shares the host's address for now", "ip -6 addr show scope global"},
+		{"a missing prefix comes before stale configs", func(f *fixture) {
+			other(f)
+			f.in.GlobalStale = 2
+		}, "global_ipv6", Warn, "shares the host's address", ""},
+		{"one stale config", func(f *fixture) { f.in.GlobalStale = 1 }, "global_ipv6", Warn,
+			"1 client needs its new config, and until it has it, it may be using a former address.",
+			"sudo drawbridge client list"},
+		{"two stale configs", func(f *fixture) { f.in.GlobalStale = 2 }, "global_ipv6", Warn,
+			"2 clients need their new config, and until they have it, they may be using former addresses.",
+			"guides/global-ipv6/"},
+		{"pass", func(f *fixture) {}, "global_ipv6", Pass,
+			"eth0 has the prefix 2001:db8:aaaa:1::/64", ""},
+		{"the prefix on two uplinks", func(f *fixture) {
+			f.snap.Global = append(f.snap.Global, lan.GlobalPrefix{Interface: "wlan0", Prefix: f.in.GlobalPrefix})
+		}, "global_ipv6", Pass, "eth0 and wlan0 have the prefix", ""},
+		{"the prefix on the second uplink", func(f *fixture) {
+			f.snap.Global = append([]lan.GlobalPrefix{{Interface: "aaa0", Prefix: netip.MustParsePrefix("2001:db8:bbbb:1::/64")}},
+				f.snap.Global...)
+		}, "global_ipv6", Pass, "eth0 has the prefix", ""},
+	})
 }
 
 func TestFirewallTable(t *testing.T) {

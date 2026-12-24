@@ -69,6 +69,9 @@ func render(s model.Settings, c model.Client, privateKey, psk string) (string, e
 	if c.IPv6.IsValid() {
 		addrs = append(addrs, netip.PrefixFrom(c.IPv6, 128).String())
 	}
+	if a, ok := s.GlobalAddr(c); ok {
+		addrs = append(addrs, netip.PrefixFrom(a, 128).String())
+	}
 	fmt.Fprintf(&b, "Address = %s\n", strings.Join(addrs, ", "))
 	if len(s.DNS) > 0 {
 		dns := make([]string, len(s.DNS))

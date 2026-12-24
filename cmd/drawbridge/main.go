@@ -49,6 +49,9 @@ Commands:
   client rename NAME NEW-NAME
                        Rename a client.
   client delete NAME   Delete a client.
+  client inbound NAME allow|block
+                       Allow or block connections from the internet to a client's public
+                       IPv6 address.
   client config NAME   Print a client's WireGuard config.
   client qr NAME       Show a client's config as a QR code for the WireGuard app.
   events               Show the event log: changes, logins, and corrected drift.

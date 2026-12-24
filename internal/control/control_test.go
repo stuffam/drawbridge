@@ -20,6 +20,7 @@ import (
 	"github.com/stuffam/drawbridge/internal/diag"
 	"github.com/stuffam/drawbridge/internal/firewall"
 	"github.com/stuffam/drawbridge/internal/keys"
+	"github.com/stuffam/drawbridge/internal/lan"
 	"github.com/stuffam/drawbridge/internal/reconcile"
 	"github.com/stuffam/drawbridge/internal/service"
 	"github.com/stuffam/drawbridge/internal/store"
@@ -176,7 +177,7 @@ func TestDiagnostics(t *testing.T) {
 			t.Errorf("check %+v lacks a name or a detail", c)
 		}
 	}
-	if len(d.Checks) != 13 || statuses["tunnel"] != "pass" {
+	if len(d.Checks) != 14 || statuses["tunnel"] != "pass" {
 		t.Fatalf("with the tunnel up: %d checks, %v", len(d.Checks), statuses)
 	}
 
@@ -380,5 +381,48 @@ func TestBackupOverTheSocket(t *testing.T) {
 	}
 	if made != 1 {
 		t.Errorf("%d backup events, want 1 (the refused one isn't an event)", made)
+	}
+}
+
+func TestGlobalIPv6OverTheSocket(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, true)
+	on := true
+	_, err := env.client.UpdateSettings(ctx, views.SettingsPatch{GlobalIPv6: &on})
+	if status(err) != http.StatusBadRequest || !strings.Contains(err.Error(), "no global IPv6 /64") {
+		t.Fatalf("no prefix: %v (status %d), want 400", err, status(err))
+	}
+	env.rec.Global = func() []lan.GlobalPrefix {
+		return []lan.GlobalPrefix{{Interface: "eth0", Prefix: netip.MustParsePrefix("2001:db8:1234:5600::/64")}}
+	}
+	res, err := env.client.UpdateSettings(ctx, views.SettingsPatch{GlobalIPv6: &on})
+	if err != nil || !res.Settings.GlobalIPv6 {
+		t.Fatalf("on: %+v, %v", res, err)
+	}
+	settings, err := env.client.Settings(ctx)
+	if err != nil || settings.GlobalIPv6Pool != res.Settings.GlobalIPv6Pool || settings.GlobalIPv6Pool.Bits() != 96 {
+		t.Fatalf("read back: %+v, %v", settings, err)
+	}
+	if _, err := env.client.AddClient(ctx, "phone"); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := env.client.SetInboundIPv6(ctx, "phone", true)
+	if err != nil || !changed.Client.InboundIPv6 {
+		t.Fatalf("allow: %+v, %v", changed, err)
+	}
+	got, err := env.client.Client(ctx, "phone")
+	if err != nil || !got.InboundIPv6 || got.GlobalIPv6 == nil || !settings.GlobalIPv6Pool.Contains(*got.GlobalIPv6) {
+		t.Fatalf("read back: %+v, %v", got, err)
+	}
+	// A rename and the inbound switch in one request do both.
+	name, no := "laptop", false
+	var both views.ClientResult
+	err = env.client.do(ctx, http.MethodPatch, clientPath("phone", ""),
+		views.ClientPatch{Name: &name, InboundIPv6: &no}, &both)
+	if err != nil || both.Client.Name != "laptop" || both.Client.InboundIPv6 {
+		t.Fatalf("both: %+v, %v", both, err)
+	}
+	if _, err := env.client.SetInboundIPv6(ctx, "nobody", true); status(err) != http.StatusNotFound {
+		t.Errorf("an unknown client: %v", err)
 	}
 }

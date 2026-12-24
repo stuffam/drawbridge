@@ -42,6 +42,10 @@ export interface Settings {
 	client_allowed_ips: string[];
 	/** Extra sources, besides the home network and the VPN, that may reach this UI. */
 	admin_allowed: string[];
+	/** Clients have public IPv6 addresses of their own, borrowed from the home network. */
+	global_ipv6: boolean;
+	/** The /96 those addresses are in; empty when global_ipv6 is off. */
+	global_ipv6_pool: string;
 }
 
 /** Changes to the settings; omitted fields stay as they are. */
@@ -56,6 +60,7 @@ export interface SettingsPatch {
 	keepalive?: number;
 	client_isolation?: boolean;
 	admin_allowed?: string[];
+	global_ipv6?: boolean;
 }
 
 export interface SettingsResult {
@@ -321,6 +326,13 @@ export interface Client {
 	ipv6: string;
 	public_key: string;
 	created_at: string;
+	/** Whether devices outside the VPN may open connections to the client's public address. */
+	inbound_ipv6: boolean;
+	/**
+	 * The client's public IPv6 address, or empty when global IPv6 is off. Like config_outdated,
+	 * it's only in the responses that carry live status.
+	 */
+	global_ipv6?: string;
 	/**
 	 * When the config was last downloaded or shown as a QR code. Absent when it never was, and for
 	 * a client that predates the tracking, until its config is next viewed.
@@ -658,6 +670,8 @@ export const api = {
 	addClient: (name: string) => request<ClientResult>('POST', '/api/clients', { name }),
 	renameClient: (id: string, name: string) =>
 		request<ClientResult>('PATCH', clientPath(id), { name }),
+	setClientInbound: (id: string, inbound_ipv6: boolean) =>
+		request<ClientResult>('PATCH', clientPath(id), { inbound_ipv6 }),
 	pauseClient: (id: string) => request<ClientResult>('POST', clientPath(id, '/pause')),
 	resumeClient: (id: string) => request<ClientResult>('POST', clientPath(id, '/resume')),
 	/**

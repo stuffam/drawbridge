@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stuffam/drawbridge/internal/lan"
+	"github.com/stuffam/drawbridge/internal/version"
 )
 
 // safeIface matches the interface names a hint may quote in a shell command. Linux allows
@@ -192,6 +193,59 @@ func (e *env) acceptRA() Check {
 		// forwarding is, and NetworkManager, systemd-networkd, or a static address provides the
 		// host's IPv6, so "the host keeps receiving advertisements" isn't something to claim.
 		c.Detail = capitalize(join(found)) + ": the combination that costs a host its own IPv6 (accept_ra 1 with IPv6 forwarding on) isn't present."
+	}
+	return c
+}
+
+// globalIPv6 checks what clients' public IPv6 addresses depend on: proxy NDP, without which
+// nothing on the LAN or the router can reach them, and the prefix they come from.
+func (e *env) globalIPv6() Check {
+	c := Check{ID: "global_ipv6", Name: "Global IPv6"}
+	if !e.in.GlobalIPv6 {
+		c.Status, c.Detail = Skip, "Global IPv6 is off."
+		return c
+	}
+	ndp, ok := e.host.readInt("proc/sys/net/ipv6/conf/all/proxy_ndp")
+	switch {
+	case !ok:
+		c.Status, c.Detail = Skip, "Couldn't read net.ipv6.conf.all.proxy_ndp, so global IPv6 wasn't checked."
+		return c
+	case ndp == 0:
+		c.Status = Fail
+		c.Detail = "net.ipv6.conf.all.proxy_ndp is 0, so the host doesn't answer for clients' public addresses, and replies to them are lost."
+		c.Hint = "sudo sysctl -w net.ipv6.conf.all.proxy_ndp=1. The package sets it at boot in /usr/lib/sysctl.d/90-drawbridge.conf; if it turns off again, another file in /etc/sysctl.d is overriding it."
+		return c
+	}
+	if e.snapErr != nil {
+		c.Status, c.Detail = Skip, fmt.Sprintf("Couldn't read the uplink's prefixes: %v.", e.snapErr)
+		return c
+	}
+	var on []string
+	for _, g := range e.snap.Global {
+		if g.Prefix == e.in.GlobalPrefix {
+			on = append(on, g.Interface)
+		}
+	}
+	more := version.DocsURL("guides/global-ipv6/")
+	switch {
+	case len(on) == 0:
+		c.Status = Warn
+		c.Detail = fmt.Sprintf("The uplink has no usable address in %s, the prefix clients' public addresses come from, so their IPv6 traffic shares the host's address for now.", e.in.GlobalPrefix)
+		c.Hint = "Check the host's IPv6: ip -6 addr show scope global should list an address in the prefix that isn't deprecated or temporary, and ip -6 route show default a route on the same interface. If the prefix has changed for good, Drawbridge adopts the new one after 5 minutes, and clients need their new config. See " + more + "."
+	case e.in.GlobalStale > 0:
+		c.Status = Warn
+		c.Detail = "1 client needs its new config, and until it has it, it may be using a former address."
+		if n := e.in.GlobalStale; n > 1 {
+			c.Detail = fmt.Sprintf("%d clients need their new config, and until they have it, they may be using former addresses.", n)
+		}
+		c.Hint = "Give each client marked outdated its new config (sudo drawbridge client list shows which). See " + more + "."
+	default:
+		has := "has"
+		if len(on) > 1 {
+			has = "have"
+		}
+		c.Status = Pass
+		c.Detail = fmt.Sprintf("Proxy NDP is on, and %s %s the prefix %s that clients' public addresses come from.", join(on), has, e.in.GlobalPrefix)
 	}
 	return c
 }

@@ -61,6 +61,8 @@ var undo = map[int][]string{
 	10: {`DROP TABLE pending_apply`},
 	11: {`ALTER TABLE users DROP COLUMN totp_secret_enc`, `ALTER TABLE users DROP COLUMN totp_enabled_at`,
 		`ALTER TABLE users DROP COLUMN totp_last_step`, `ALTER TABLE users DROP COLUMN recovery_codes_hash`},
+	12: {`ALTER TABLE server DROP COLUMN global_ipv6`, `ALTER TABLE server DROP COLUMN global_ipv6_tag`,
+		`ALTER TABLE server DROP COLUMN global_ipv6_prefixes`, `ALTER TABLE clients DROP COLUMN inbound_ipv6`},
 }
 
 // rollBackTo puts the database back as it was after the given migration, so a test can open it
@@ -712,5 +714,77 @@ func TestOpenKeepsAnOwnerOnlyModeAndFailsOnAMissingDirectory(t *testing.T) {
 	_, err := Open(ctx, filepath.Join(t.TempDir(), "no", "such", "dir", "db"), testSealer(t, 1))
 	if err == nil {
 		t.Fatal("opened a database in a directory that doesn't exist")
+	}
+}
+
+func TestGlobalIPv6SettingsRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	s := initialized(t)
+	prefixes := []netip.Prefix{
+		netip.MustParsePrefix("2001:db8:1234:5600::/64"),
+		netip.MustParsePrefix("2001:db8:ffff:1::/64"),
+	}
+	if _, err := s.UpdateSettings(ctx, func(st *model.Settings) error {
+		st.GlobalIPv6, st.GlobalTag, st.GlobalPrefixes = true, 0xa1b2c3d4, prefixes
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Settings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.GlobalIPv6 || got.GlobalTag != 0xa1b2c3d4 || !slices.Equal(got.GlobalPrefixes, prefixes) {
+		t.Fatalf("global IPv6 %v, tag %#x, prefixes %v", got.GlobalIPv6, got.GlobalTag, got.GlobalPrefixes)
+	}
+}
+
+func TestSetInboundIPv6(t *testing.T) {
+	ctx := context.Background()
+	s := initialized(t)
+	c, err := s.AddClient(ctx, "phone")
+	if err != nil || c.InboundIPv6 {
+		t.Fatalf("a new client: inbound %v, %v", c.InboundIPv6, err)
+	}
+	later := c.UpdatedAt.Truncate(time.Second).Add(time.Hour)
+	s.now = func() time.Time { return later }
+	for _, allowed := range []bool{true, false} {
+		set, err := s.SetInboundIPv6(ctx, ByName("phone"), allowed)
+		if err != nil || set.InboundIPv6 != allowed || !set.UpdatedAt.Equal(later) {
+			t.Fatalf("set %v: %+v, %v", allowed, set, err)
+		}
+		got, err := s.Client(ctx, ByID(c.ID))
+		if err != nil || got.InboundIPv6 != allowed || !got.UpdatedAt.Equal(later) {
+			t.Fatalf("read back %v: inbound %v, %v", allowed, got.InboundIPv6, err)
+		}
+	}
+	if _, err := s.SetInboundIPv6(ctx, ByName("nobody"), true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("an unknown client: %v, want ErrNotFound", err)
+	}
+}
+
+// A new client takes a deleted one's addresses, and mustn't be reachable because of it.
+func TestReusedAddressDoesNotInheritInbound(t *testing.T) {
+	ctx := context.Background()
+	s := initialized(t)
+	old, err := s.AddClient(ctx, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetInboundIPv6(ctx, ByID(old.ID), true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DeleteClient(ctx, ByID(old.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddClient(ctx, "new"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Client(ctx, ByName("new"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.IPv4 != old.IPv4 || got.InboundIPv6 {
+		t.Fatalf("the new client has %s (the old had %s) and inbound %v", got.IPv4, old.IPv4, got.InboundIPv6)
 	}
 }

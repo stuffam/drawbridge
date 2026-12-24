@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -84,6 +85,32 @@ func TestDNSLogShowsOnlyTheClientsOwnQueries(t *testing.T) {
 
 	if log = e.dnsLog("phone", 2); len(log.Queries) != 2 || log.Queries[1].Domain != "six.example.com" {
 		t.Errorf("with a limit of 2: %+v", log.Queries)
+	}
+}
+
+func TestDNSLogSearchesGlobalAddresses(t *testing.T) {
+	e := newSyncEnv(t)
+	phone := e.addClient("phone")
+	uplink(e.s, prefixA)
+	setGlobal(t, e.s, e.ctx, true)
+	old := settings(t, e.s)
+	oldAddr, _ := old.GlobalAddr(phone)
+	uplink(e.s, prefixB)
+	tick(e.s, e.clk, 0)
+	tick(e.s, e.clk, 5*time.Minute)
+	now := settings(t, e.s)
+	addr, _ := now.GlobalAddr(phone)
+
+	base := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
+	e.fake.AddQuery(adguardtest.Entry{Time: base, Client: oldAddr.String(), Domain: "old.example.com"})
+	e.fake.AddQuery(adguardtest.Entry{Time: base.Add(time.Minute), Client: addr.String(), Domain: "new.example.com"})
+
+	log := e.dnsLog("phone", 0)
+	if want := []netip.Addr{phone.IPv4, phone.IPv6, addr, oldAddr}; !slices.Equal(log.Addresses, want) {
+		t.Errorf("addresses %v, want %v", log.Addresses, want)
+	}
+	if len(log.Queries) != 2 || log.Queries[0].Client != addr || log.Queries[1].Client != oldAddr {
+		t.Errorf("queries: %+v", log.Queries)
 	}
 }
 

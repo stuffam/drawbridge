@@ -21,3 +21,4 @@ to "Accepted, amended". Either way, update docs/PLAN.md §3 and §16 in the same
 | [0011](0011-admin-ui-lan-and-vpn-only.md) | Admin UI on the home network and VPN only (D11) | Accepted, amended |
 | [0012](0012-adguard-home-client-dns.md) | A resolver on the host, such as AdGuard Home, as the clients' DNS (D12) | Accepted, amended |
 | [0013](0013-docs-site-zensical.md) | A documentation site built with Zensical, on GitHub Pages (D13) | Accepted, amended |
+| [0014](0014-global-ipv6-ndp-proxy.md) | Global IPv6 for clients by proxying neighbor discovery (D14) | Accepted |

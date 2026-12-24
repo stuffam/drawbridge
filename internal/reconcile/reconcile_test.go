@@ -17,6 +17,7 @@ import (
 
 	"github.com/stuffam/drawbridge/internal/firewall"
 	"github.com/stuffam/drawbridge/internal/keys"
+	"github.com/stuffam/drawbridge/internal/lan"
 	"github.com/stuffam/drawbridge/internal/model"
 	"github.com/stuffam/drawbridge/internal/store"
 	"github.com/stuffam/drawbridge/internal/wg"
@@ -581,5 +582,557 @@ func TestPlanOfAStoppedTunnelSaysSo(t *testing.T) {
 	}
 	if len(e.wg.Calls) != 0 || e.fw.applied != 0 {
 		t.Fatalf("a plan created something: %v, %+v", e.wg.Calls, e.fw)
+	}
+}
+
+const globalTag = 0xa1b2c3d4
+
+var (
+	currentPrefix = netip.MustParsePrefix("2001:db8:1234:5600::/64")
+	formerPrefix  = netip.MustParsePrefix("2001:db8:ffff:1::/64")
+	currentPool   = netip.MustParsePrefix("2001:db8:1234:5600:a1b2:c3d4::/96")
+	formerPool    = netip.MustParsePrefix("2001:db8:ffff:1:a1b2:c3d4::/96")
+)
+
+// newGlobalEnv is an env whose global IPv6 is on, with the given prefixes (the current one
+// first) and eth0 as the uplink that has the current one.
+func newGlobalEnv(t *testing.T, prefixes ...netip.Prefix) *env {
+	t.Helper()
+	e := newEnv(t)
+	e.settings(t, func(s *model.Settings) {
+		s.GlobalIPv6, s.GlobalTag, s.GlobalPrefixes = true, globalTag, prefixes
+	})
+	e.rec.Global = func() []lan.GlobalPrefix {
+		return []lan.GlobalPrefix{{Interface: "eth0", Prefix: currentPrefix}}
+	}
+	return e
+}
+
+func (e *env) settings(t *testing.T, change func(*model.Settings)) {
+	t.Helper()
+	if _, err := e.store.UpdateSettings(context.Background(), func(s *model.Settings) error {
+		change(s)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e *env) addClient(t *testing.T, name string, inbound bool) model.Client {
+	t.Helper()
+	c, err := e.store.AddClient(context.Background(), name)
+	if err == nil && inbound {
+		c, err = e.store.SetInboundIPv6(context.Background(), store.ByName(name), true)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func (e *env) globalAddr(t *testing.T, c model.Client) netip.Addr {
+	t.Helper()
+	s, err := e.store.Settings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, ok := s.GlobalAddr(c)
+	if !ok {
+		t.Fatalf("%s has no global address", c.Name)
+	}
+	return a
+}
+
+func (e *env) wantProxies(t *testing.T, want ...wg.Proxy) {
+	t.Helper()
+	got, err := e.wg.Proxies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("proxy entries %v, want %v", got, want)
+	}
+}
+
+// inboundAllowed returns the elements of the applied ruleset's inbound_allowed6 set.
+func (e *env) inboundAllowed(t *testing.T) string {
+	t.Helper()
+	_, set, ok := strings.Cut(e.fw.text, "set inbound_allowed6 {")
+	if !ok {
+		t.Fatalf("the ruleset has no inbound_allowed6 set:\n%s", e.fw.text)
+	}
+	set, _, _ = strings.Cut(set, "\n\t}")
+	_, elements, _ := strings.Cut(set, "elements = ")
+	return elements
+}
+
+func (e *env) wantRule(t *testing.T, want string) {
+	t.Helper()
+	if !strings.Contains(e.fw.text, want) {
+		t.Fatalf("the ruleset lacks %q:\n%s", want, e.fw.text)
+	}
+}
+
+func TestGlobalIPv6IsApplied(t *testing.T) {
+	e := newGlobalEnv(t, currentPrefix)
+	phone := e.addClient(t, "phone", true)
+	addr := e.globalAddr(t, phone)
+	res := e.up(t)
+
+	d := e.device(t)
+	if !slices.Contains(d.Addrs, netip.MustParsePrefix("2001:db8:1234:5600:a1b2:c3d4:0:1/96")) || len(d.Addrs) != 3 {
+		t.Errorf("addresses %v, want the pool's ::1/96 besides the VPN's two", d.Addrs)
+	}
+	if want := append(phone.AllowedIPs(), netip.PrefixFrom(addr, 128)); !samePrefixes(d.Peers[0].AllowedIPs, want) {
+		t.Errorf("AllowedIPs %v, want %v", d.Peers[0].AllowedIPs, want)
+	}
+	e.wantProxies(t, wg.Proxy{Interface: "eth0", Addr: addr})
+	if want := "added proxy entry " + addr.String() + " on eth0"; !slices.Contains(res.Changes, want) {
+		t.Errorf("changes %q lack %q", res.Changes, want)
+	}
+	e.wantRule(t, `ip6 saddr `+currentPool.String()+` oifname != { "wg0", "eth0" } masquerade`)
+	if got, want := e.inboundAllowed(t), "{ "+addr.String()+"/128 }"; got != want {
+		t.Errorf("inbound allowed to %s, want %s", got, want)
+	}
+
+	// The next run has nothing to do.
+	calls := len(e.wg.Calls)
+	if res := e.sync(t); len(res.Changes) != 0 || len(e.wg.Calls) != calls || e.fw.applied != 1 {
+		t.Fatalf("a repeat run changed %v, calls %v", res.Changes, e.wg.Calls[calls:])
+	}
+}
+
+// At boot the uplink may have no prefix yet: clients are translated until it does.
+func TestGlobalIPv6WaitsForThePrefix(t *testing.T) {
+	e := newGlobalEnv(t, currentPrefix)
+	detected := []lan.GlobalPrefix{{Interface: "eth0", Prefix: formerPrefix}}
+	e.rec.Global = func() []lan.GlobalPrefix { return detected }
+	phone := e.addClient(t, "phone", false)
+	e.up(t)
+	e.wantProxies(t)
+	e.wantRule(t, `ip6 saddr `+currentPool.String()+` oifname != "wg0" masquerade`)
+
+	detected = []lan.GlobalPrefix{{Interface: "eth0", Prefix: formerPrefix}, {Interface: "eth1", Prefix: currentPrefix}}
+	e.sync(t)
+	e.wantProxies(t, wg.Proxy{Interface: "eth1", Addr: e.globalAddr(t, phone)})
+	e.wantRule(t, `ip6 saddr `+currentPool.String()+` oifname != { "wg0", "eth1" } masquerade`)
+
+	// Without a lookup at all, there is no uplink either.
+	e.rec.Global = nil
+	e.sync(t)
+	e.wantProxies(t)
+}
+
+func TestPausedClientHasNoProxy(t *testing.T) {
+	ctx := context.Background()
+	e := newGlobalEnv(t, currentPrefix)
+	phone, laptop := e.addClient(t, "phone", true), e.addClient(t, "laptop", true)
+	e.up(t)
+	phoneAddr, laptopAddr := e.globalAddr(t, phone), e.globalAddr(t, laptop)
+	e.wantProxies(t, wg.Proxy{Interface: "eth0", Addr: phoneAddr}, wg.Proxy{Interface: "eth0", Addr: laptopAddr})
+	if got, want := e.inboundAllowed(t), "{ "+phoneAddr.String()+"/128, "+laptopAddr.String()+"/128 }"; got != want {
+		t.Fatalf("inbound allowed to %s, want %s", got, want)
+	}
+
+	if _, err := e.store.SetEnabled(ctx, store.ByName("phone"), false); err != nil {
+		t.Fatal(err)
+	}
+	res := e.sync(t)
+	e.wantProxies(t, wg.Proxy{Interface: "eth0", Addr: laptopAddr})
+	if want := "removed proxy entry " + phoneAddr.String() + " on eth0"; !slices.Contains(res.Changes, want) {
+		t.Errorf("changes %q lack %q", res.Changes, want)
+	}
+	if got, want := e.inboundAllowed(t), "{ "+laptopAddr.String()+"/128 }"; got != want {
+		t.Fatalf("inbound allowed to %s, want %s", got, want)
+	}
+
+	// The paused client's entry goes even when the firewall and the device both fail.
+	if _, err := e.store.SetEnabled(ctx, store.ByName("laptop"), false); err != nil {
+		t.Fatal(err)
+	}
+	e.fw.err = errors.New("nft isn't installed")
+	e.wg.Err = errors.New("configure refused")
+	_, err := e.rec.Sync(ctx)
+	if err == nil || !strings.Contains(err.Error(), "nft isn't installed") || !strings.Contains(err.Error(), "configure refused") {
+		t.Fatalf("err %v, want both failures", err)
+	}
+	e.wantProxies(t)
+}
+
+// Only a client that was set to allow inbound connections gets them. The others still have a
+// proxy entry, for the replies to their own.
+func TestInboundIsBlockedByDefault(t *testing.T) {
+	ctx := context.Background()
+	e := newGlobalEnv(t, currentPrefix)
+	phone, laptop := e.addClient(t, "phone", false), e.addClient(t, "laptop", true)
+	e.up(t)
+	phoneAddr, laptopAddr := e.globalAddr(t, phone), e.globalAddr(t, laptop)
+	e.wantProxies(t, wg.Proxy{Interface: "eth0", Addr: phoneAddr}, wg.Proxy{Interface: "eth0", Addr: laptopAddr})
+	if got, want := e.inboundAllowed(t), "{ "+laptopAddr.String()+"/128 }"; got != want {
+		t.Fatalf("inbound allowed to %s, want %s", got, want)
+	}
+
+	if _, err := e.store.SetInboundIPv6(ctx, store.ByName("laptop"), false); err != nil {
+		t.Fatal(err)
+	}
+	e.sync(t)
+	if got := e.inboundAllowed(t); got != "" {
+		t.Fatalf("inbound allowed to %s, want none", got)
+	}
+}
+
+func TestForeignProxyEntriesStay(t *testing.T) {
+	e := newGlobalEnv(t, currentPrefix)
+	foreign := wg.Proxy{Interface: "eth0", Addr: netip.MustParseAddr("2001:db8:1234:5600::99")}
+	if err := e.wg.AddProxy(foreign); err != nil {
+		t.Fatal(err)
+	}
+	phone := e.addClient(t, "phone", false)
+	e.up(t)
+	e.wantProxies(t, foreign, wg.Proxy{Interface: "eth0", Addr: e.globalAddr(t, phone)})
+	e.sync(t)
+	if err := e.rec.Down(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	e.wantProxies(t, foreign)
+}
+
+func TestStaleProxyEntriesGo(t *testing.T) {
+	e := newGlobalEnv(t, currentPrefix)
+	phone := e.addClient(t, "phone", false)
+	addr := e.globalAddr(t, phone)
+	for _, p := range []wg.Proxy{
+		{Interface: "eth0", Addr: netip.MustParseAddr("2001:db8:ffff:1:a1b2:c3d4:0:2")},
+		{Interface: "eth1", Addr: addr},
+	} {
+		if err := e.wg.AddProxy(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.up(t)
+	e.wantProxies(t, wg.Proxy{Interface: "eth0", Addr: addr})
+
+	// Turning the feature off removes the rest: the tag is still there to know them by.
+	e.settings(t, func(s *model.Settings) { s.GlobalIPv6 = false })
+	e.sync(t)
+	e.wantProxies(t)
+}
+
+func TestFormerPrefixKeepsPeerIPs(t *testing.T) {
+	e := newGlobalEnv(t, currentPrefix, formerPrefix)
+	phone := e.addClient(t, "phone", true)
+	addr := e.globalAddr(t, phone)
+	e.up(t)
+
+	d := e.device(t)
+	server := netip.MustParsePrefix("2001:db8:ffff:1:a1b2:c3d4:0:1/96")
+	if !slices.Contains(d.Addrs, server) || len(d.Addrs) != 4 {
+		t.Errorf("addresses %v, want %s among 4", d.Addrs, server)
+	}
+	b := addr.As16()
+	former := formerPool.Addr().As16()
+	copy(b[:12], former[:12])
+	formerAddr := netip.AddrFrom16(b)
+	if ips := d.Peers[0].AllowedIPs; !slices.Contains(ips, netip.PrefixFrom(formerAddr, 128)) || len(ips) != 4 {
+		t.Errorf("AllowedIPs %v, want %s/128 among 4", ips, formerAddr)
+	}
+	e.wantProxies(t, wg.Proxy{Interface: "eth0", Addr: addr})
+	e.wantRule(t, `ip6 saddr `+formerPool.String()+` oifname != "wg0" masquerade`)
+	// Allowing inbound opens the current address only.
+	if got, want := e.inboundAllowed(t), "{ "+addr.String()+"/128 }"; got != want {
+		t.Errorf("inbound allowed to %s, want %s", got, want)
+	}
+}
+
+// Without the rules that filter inbound connections, a proxy entry would expose the client.
+func TestNoProxyWithoutTheFirewall(t *testing.T) {
+	e := newGlobalEnv(t, currentPrefix)
+	e.addClient(t, "phone", false)
+	e.fw.err = errors.New("nft isn't installed")
+	_, err := e.rec.Up(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "nft isn't installed") {
+		t.Fatalf("err %v", err)
+	}
+	if d := e.device(t); !d.Up || len(d.Peers) != 1 {
+		t.Fatalf("the tunnel wasn't configured: %+v", d)
+	}
+	for _, c := range e.wg.Calls {
+		if strings.HasPrefix(c, "proxy add") {
+			t.Fatalf("a proxy entry was added without the firewall: %v", e.wg.Calls)
+		}
+	}
+
+	// It's added once the firewall works.
+	e.fw.err = nil
+	e.sync(t)
+	if ps, _ := e.wg.Proxies(); len(ps) != 1 {
+		t.Fatalf("proxy entries %v, want 1", ps)
+	}
+}
+
+// The rules may be gone when they can't be applied (a flushed table, and nft failing), so the
+// entries that were there go too, until the firewall works again.
+func TestFirewallFailureRemovesOurProxies(t *testing.T) {
+	e := newGlobalEnv(t, currentPrefix)
+	foreign := wg.Proxy{Interface: "eth0", Addr: netip.MustParseAddr("2001:db8:1234:5600::99")}
+	if err := e.wg.AddProxy(foreign); err != nil {
+		t.Fatal(err)
+	}
+	phone := e.addClient(t, "phone", false)
+	ours := wg.Proxy{Interface: "eth0", Addr: e.globalAddr(t, phone)}
+	e.up(t)
+	e.wantProxies(t, foreign, ours)
+
+	e.fw.exists, e.fw.err = false, errors.New("nft isn't installed")
+	laptop := e.addClient(t, "laptop", false)
+	res, err := e.rec.Sync(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "nft isn't installed") {
+		t.Fatalf("err %v", err)
+	}
+	e.wantProxies(t, foreign)
+	if want := "removed proxy entry " + ours.Addr.String() + " on eth0"; !slices.Contains(res.Changes, want) {
+		t.Errorf("changes %q lack %q", res.Changes, want)
+	}
+	if ks := peerKeys(e.device(t)); len(ks) != 2 || !slices.Contains(ks, laptop.PublicKey) {
+		t.Fatalf("peers %v, want both clients", ks)
+	}
+
+	e.fw.err = nil
+	e.sync(t)
+	e.wantProxies(t, foreign, ours, wg.Proxy{Interface: "eth0", Addr: e.globalAddr(t, laptop)})
+}
+
+// failingProxies is a backend whose proxy entries can't be added for one address, or listed.
+type failingProxies struct {
+	wg.Backend
+	addr    netip.Addr
+	listErr error
+}
+
+func (f failingProxies) AddProxy(p wg.Proxy) error {
+	if p.Addr == f.addr {
+		return errors.New("add refused")
+	}
+	return f.Backend.AddProxy(p)
+}
+
+func (f failingProxies) Proxies() ([]wg.Proxy, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.Backend.Proxies()
+}
+
+func TestProxyFailureLeavesTheTunnelUp(t *testing.T) {
+	e := newGlobalEnv(t, currentPrefix)
+	phone, laptop := e.addClient(t, "phone", false), e.addClient(t, "laptop", false)
+	e.rec.WG = failingProxies{Backend: e.wg, addr: e.globalAddr(t, phone)}
+	res, err := e.rec.Up(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "add refused") {
+		t.Fatalf("err %v", err)
+	}
+	if d := e.device(t); !d.Up || len(d.Peers) != 2 || len(d.Addrs) != 3 {
+		t.Fatalf("the tunnel wasn't configured: %+v", d)
+	}
+	// One client's failure isn't another's, and isn't reported as a change.
+	e.wantProxies(t, wg.Proxy{Interface: "eth0", Addr: e.globalAddr(t, laptop)})
+	if want := "added proxy entry " + e.globalAddr(t, phone).String() + " on eth0"; slices.Contains(res.Changes, want) {
+		t.Fatalf("changes %q list an entry that wasn't added", res.Changes)
+	}
+}
+
+// failingPools is a backend that refuses to add or remove the /96 addresses in fail.
+type failingPools struct {
+	wg.Backend
+	fail []netip.Prefix
+}
+
+func (f failingPools) AddAddr(name string, a netip.Prefix) error {
+	if slices.Contains(f.fail, a.Masked()) {
+		return errors.New("pool address refused")
+	}
+	return f.Backend.AddAddr(name, a)
+}
+
+func (f failingPools) DelAddr(name string, a netip.Prefix) error {
+	if slices.Contains(f.fail, a.Masked()) {
+		return errors.New("pool address kept")
+	}
+	return f.Backend.DelAddr(name, a)
+}
+
+// Global IPv6 is an extra: when a pool's address can't be added, every client still has the VPN.
+func TestPoolAddressFailureLeavesTheTunnelUp(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		on      bool
+		fail    []netip.Prefix
+		addrs   int
+		proxies int
+	}{
+		{"on, every pool refused", true, []netip.Prefix{currentPool, formerPool}, 2, 0},
+		// Without its address there's no route into the tunnel for the current pool.
+		{"on, the current pool refused", true, []netip.Prefix{currentPool}, 3, 0},
+		{"on, the former pool refused", true, []netip.Prefix{formerPool}, 3, 1},
+		{"off, former pools refused", false, []netip.Prefix{currentPool, formerPool}, 2, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			e := newGlobalEnv(t, currentPrefix, formerPrefix)
+			e.settings(t, func(s *model.Settings) { s.GlobalIPv6 = tc.on })
+			phone := e.addClient(t, "phone", false)
+			e.rec.WG = failingPools{Backend: e.wg, fail: tc.fail}
+			s, _ := e.store.Settings(ctx)
+			srv, _ := s.ServerAddrs()
+
+			// The first run creates the interface, and later ones don't stop at the failure either.
+			for _, run := range []func(context.Context) (Result, error){e.rec.Up, e.rec.Sync} {
+				if _, err := run(ctx); err == nil || !strings.Contains(err.Error(), "pool address refused") {
+					t.Fatalf("err %v", err)
+				}
+				d := e.device(t)
+				if !d.Up || d.MTU != s.MTU || !slices.Equal(peerKeys(d), []wgtypes.Key{phone.PublicKey}) {
+					t.Fatalf("the tunnel wasn't configured: %+v", d)
+				}
+				if len(d.Addrs) != tc.addrs || !slices.Contains(d.Addrs, netip.PrefixFrom(srv.IPv4, 24)) ||
+					!slices.Contains(d.Addrs, netip.PrefixFrom(srv.IPv6, 64)) {
+					t.Fatalf("addresses %v, want both of the VPN's among %d", d.Addrs, tc.addrs)
+				}
+				if ps, _ := e.wg.Proxies(); len(ps) != tc.proxies {
+					t.Fatalf("proxy entries %v, want %d", ps, tc.proxies)
+				}
+			}
+
+			// It heals on the next run that can add them.
+			e.rec.WG = e.wg
+			e.sync(t)
+			if d := e.device(t); len(d.Addrs) != 4 {
+				t.Fatalf("addresses %v, want 4", d.Addrs)
+			}
+		})
+	}
+}
+
+// A dropped pool's address that can't be removed stops nothing else either.
+func TestPoolAddressRemovalFailureStopsNothing(t *testing.T) {
+	ctx := context.Background()
+	e := newGlobalEnv(t, currentPrefix, formerPrefix)
+	phone := e.addClient(t, "phone", false)
+	e.up(t)
+	e.settings(t, func(s *model.Settings) { s.GlobalPrefixes = []netip.Prefix{currentPrefix} })
+	_ = e.wg.DelAddr("wg0", netip.PrefixFrom(currentPool.Addr().Next(), 96))
+	stray := netip.MustParsePrefix("192.168.99.1/24")
+	_ = e.wg.AddAddr("wg0", stray)
+	e.rec.WG = failingPools{Backend: e.wg, fail: []netip.Prefix{formerPool}}
+	if _, err := e.rec.Sync(ctx); err == nil || !strings.Contains(err.Error(), "pool address kept") {
+		t.Fatalf("err %v", err)
+	}
+	d := e.device(t)
+	if slices.Contains(d.Addrs, stray) || !slices.Contains(d.Addrs, netip.PrefixFrom(currentPool.Addr().Next(), 96)) {
+		t.Fatalf("addresses %v, want the current pool's and not %s", d.Addrs, stray)
+	}
+	e.wantProxies(t, wg.Proxy{Interface: "eth0", Addr: e.globalAddr(t, phone)})
+
+	e.rec.WG = e.wg
+	e.sync(t)
+	if d := e.device(t); len(d.Addrs) != 3 {
+		t.Fatalf("addresses %v, want 3", d.Addrs)
+	}
+}
+
+func TestDownRemovesOurProxies(t *testing.T) {
+	e := newGlobalEnv(t, currentPrefix)
+	e.addClient(t, "phone", false)
+	e.addClient(t, "laptop", false)
+	e.up(t)
+	e.wg.Calls = nil
+	if err := e.rec.Down(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	e.wantProxies(t)
+	if n := len(e.wg.Calls); n != 3 || e.wg.Calls[n-1] != "delete wg0" {
+		t.Fatalf("calls %v, want the entries removed before the interface", e.wg.Calls)
+	}
+
+	// Entries that can't be read don't keep the tunnel up.
+	e.up(t)
+	e.rec.WG = failingProxies{Backend: e.wg, listErr: errors.New("list refused")}
+	if err := e.rec.Down(context.Background()); err == nil || !strings.Contains(err.Error(), "list refused") {
+		t.Fatalf("err %v", err)
+	}
+	if _, err := e.wg.Device("wg0"); !errors.Is(err, wg.ErrNoDevice) || e.fw.exists {
+		t.Fatal("the interface or the firewall table is still there")
+	}
+}
+
+func TestPlanAddsNoProxy(t *testing.T) {
+	e := newGlobalEnv(t, currentPrefix)
+	e.up(t)
+	stale := wg.Proxy{Interface: "eth1", Addr: netip.MustParseAddr("2001:db8:1234:5600:a1b2:c3d4:0:99")}
+	if err := e.wg.AddProxy(stale); err != nil {
+		t.Fatal(err)
+	}
+	phone := e.addClient(t, "phone", false)
+	addr := e.globalAddr(t, phone)
+	e.wg.Calls = nil
+	planned := e.plan(t)
+	for _, want := range []string{
+		"added proxy entry " + addr.String() + " on eth0",
+		"removed proxy entry " + stale.Addr.String() + " on eth1",
+	} {
+		if !slices.Contains(planned.Changes, want) {
+			t.Fatalf("the plan %q lacks %q", planned.Changes, want)
+		}
+	}
+	e.wantProxies(t, stale)
+	if len(e.wg.Calls) != 0 {
+		t.Fatalf("a plan changed something: %v", e.wg.Calls)
+	}
+	if done := e.sync(t); !slices.Equal(done.Changes, planned.Changes) {
+		t.Fatalf("sync did not do what the plan said:\n plan: %v\n sync: %v", planned.Changes, done.Changes)
+	}
+}
+
+// A former prefix may belong to someone else by now, so no pool may ever reach the admin UI.
+func TestPoolsAreNotAdminSources(t *testing.T) {
+	adminSets := func(prefixes ...netip.Prefix) string {
+		e := newGlobalEnv(t, prefixes...)
+		// Each database makes its own VPN subnet, which is on the list.
+		e.settings(t, func(s *model.Settings) { s.IPv6 = netip.MustParsePrefix("fd3a:5c1e:92b0:1::/64") })
+		e.rec.AdminPort = model.AdminPort
+		e.rec.LAN = func() []netip.Prefix { return []netip.Prefix{netip.MustParsePrefix("192.168.4.0/22")} }
+		e.up(t)
+		_, sets, _ := strings.Cut(e.fw.text, "set admin_allowed4")
+		sets, _, ok := strings.Cut(sets, "chain input")
+		if !ok {
+			t.Fatalf("no admin sets:\n%s", e.fw.text)
+		}
+		return sets
+	}
+	without, with := adminSets(currentPrefix), adminSets(currentPrefix, formerPrefix)
+	if with != without {
+		t.Fatalf("a former pool changed the admin allowlist:\n%s\nwithout it:\n%s", with, without)
+	}
+	if strings.Contains(with, "2001:db8:") {
+		t.Fatalf("a pool is on the admin allowlist:\n%s", with)
+	}
+}
+
+// Never turned on, global IPv6 reads nothing and renders nothing.
+func TestGlobalIPv6NeverOnTouchesNothing(t *testing.T) {
+	e := newEnv(t)
+	e.rec.WG = failingProxies{Backend: e.wg, listErr: errors.New("the proxy entries were read")}
+	e.rec.Global = func() []lan.GlobalPrefix {
+		t.Error("the uplink's prefix was read")
+		return nil
+	}
+	e.addClient(t, "phone", true)
+	e.up(t)
+	e.sync(t)
+	if strings.Contains(e.fw.text, "inbound_allowed6") {
+		t.Fatalf("the ruleset has global IPv6 rules:\n%s", e.fw.text)
+	}
+	if err := e.rec.Down(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }

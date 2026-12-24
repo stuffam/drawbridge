@@ -56,6 +56,9 @@ type settingsSnapshot struct {
 	ClientIsolation  bool           `json:"client_isolation"`
 	ClientAllowedIPs []netip.Prefix `json:"client_allowed_ips"`
 	AdminAllowed     []netip.Prefix `json:"admin_allowed"`
+	GlobalIPv6       bool           `json:"global_ipv6"`
+	GlobalTag        uint32         `json:"global_ipv6_tag"`
+	GlobalPrefixes   []netip.Prefix `json:"global_ipv6_prefixes"`
 }
 
 func snapshotOf(s model.Settings) settingsSnapshot {
@@ -64,6 +67,7 @@ func snapshotOf(s model.Settings) settingsSnapshot {
 		EndpointPort: s.EndpointPort, MTU: s.MTU, IPv4: s.IPv4, IPv6: s.IPv6, DNS: s.DNS,
 		Keepalive: s.Keepalive, ClientIsolation: s.ClientIsolation,
 		ClientAllowedIPs: s.ClientAllowedIPs, AdminAllowed: s.AdminAllowed,
+		GlobalIPv6: s.GlobalIPv6, GlobalTag: s.GlobalTag, GlobalPrefixes: s.GlobalPrefixes,
 	}
 }
 
@@ -73,6 +77,7 @@ func (n settingsSnapshot) settings() model.Settings {
 		EndpointPort: n.EndpointPort, MTU: n.MTU, IPv4: n.IPv4, IPv6: n.IPv6, DNS: n.DNS,
 		Keepalive: n.Keepalive, ClientIsolation: n.ClientIsolation,
 		ClientAllowedIPs: n.ClientAllowedIPs, AdminAllowed: n.AdminAllowed,
+		GlobalIPv6: n.GlobalIPv6, GlobalTag: n.GlobalTag, GlobalPrefixes: n.GlobalPrefixes,
 	}
 }
 
@@ -99,6 +104,7 @@ func (s *Store) UpdateSettingsWith(ctx context.Context, fn func(*model.Settings)
 		next.DNS = append([]netip.Addr(nil), current.DNS...)
 		next.ClientAllowedIPs = append([]netip.Prefix(nil), current.ClientAllowedIPs...)
 		next.AdminAllowed = append([]netip.Prefix(nil), current.AdminAllowed...)
+		next.GlobalPrefixes = append([]netip.Prefix(nil), current.GlobalPrefixes...)
 		if err := fn(&next); err != nil {
 			return err
 		}
@@ -194,10 +200,8 @@ func (s *Store) readPending(ctx context.Context, q queryer) (*PendingApply, erro
 	return &p, nil
 }
 
-// ResolvePending ends the probation. Keeping the change leaves the settings as they are, and
-// undoing it writes the settings it replaced back, in the same transaction that deletes the
-// pending row. It returns the change it resolved, and ErrNoPending when there was none (it was
-// already kept, or undone).
+// ResolvePending ends the probation, and returns the change it resolved, or ErrNoPending. Undoing
+// (keep false) restores the settings the change replaced, except what KeepGlobalIdentity keeps.
 func (s *Store) ResolvePending(ctx context.Context, keep bool) (PendingApply, error) {
 	var resolved PendingApply
 	err := s.tx(ctx, func(tx *sql.Tx) error {
@@ -209,10 +213,16 @@ func (s *Store) ResolvePending(ctx context.Context, keep bool) (PendingApply, er
 			return ErrNoPending
 		}
 		if !keep {
-			if err := p.Previous.Validate(); err != nil {
+			current, err := s.readSettings(ctx, tx)
+			if err != nil {
+				return err
+			}
+			restored := p.Previous
+			restored.KeepGlobalIdentity(current)
+			if err := restored.Validate(); err != nil {
 				return fmt.Errorf("the settings to restore: %w", err)
 			}
-			if err := s.writeSettings(ctx, tx, p.Previous, false); err != nil {
+			if err := s.writeSettings(ctx, tx, restored, false); err != nil {
 				return err
 			}
 		}

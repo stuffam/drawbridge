@@ -19,6 +19,7 @@
 	let mtu = $state(0);
 	let keepalive = $state(0);
 	let isolation = $state(true);
+	let globalIPv6 = $state(false);
 	let dnsMode = $state<DNSMode>('public');
 	let dnsCustom = $state('');
 	let dnsUsable = $state<string[]>([]);
@@ -38,6 +39,7 @@
 		mtu = s.mtu;
 		keepalive = s.keepalive;
 		isolation = s.client_isolation;
+		globalIPv6 = s.global_ipv6;
 		dnsMode = dnsModeOf(s);
 		dnsCustom = dnsMode === 'custom' ? s.dns.join(', ') : '';
 		dnsUsable = [];
@@ -54,6 +56,13 @@
 			if (e.kind === 'server.settings_undone' || e.kind === 'server.settings_expired') {
 				keyNote = keyWarning = '';
 				api.server().then(fill, (err) => (error = errorMessage(err)));
+			}
+			// Only the pool differs, so the form is left alone, as it is for a new key.
+			if (e.kind === 'server.global_prefix_changed') {
+				api.server().then(
+					(s) => saved && (saved = { ...saved, global_ipv6_pool: s.global_ipv6_pool }),
+					(err) => (error = errorMessage(err))
+				);
 			}
 		})
 	);
@@ -81,6 +90,7 @@
 		if (mtu !== s.mtu) p.mtu = mtu;
 		if (keepalive !== s.keepalive) p.keepalive = keepalive;
 		if (isolation !== s.client_isolation) p.client_isolation = isolation;
+		if (globalIPv6 !== s.global_ipv6) p.global_ipv6 = globalIPv6;
 		const dns = dnsFor(s, dnsMode, dnsCustom, dnsUsable);
 		if (dns.join() !== s.dns.join()) p.dns = dns;
 		return p;
@@ -107,7 +117,9 @@
 				? lateNote
 				: res.pending_change
 					? `Saved and applied. This change could lock you out, so it is undone in ${res.pending_change.expires_in} seconds unless you keep it: use the bar at the top of the page.`
-					: 'Saved and applied. Clients get the new endpoint, port, MTU, DNS, and keepalive when they download their config again.';
+					: p.global_ipv6 !== undefined
+						? 'Saved and applied. Clients need their new config: show its QR code or download it again.'
+						: 'Saved and applied. Clients get the new endpoint, port, MTU, DNS, and keepalive when they download their config again.';
 		} catch (err) {
 			error = errorMessage(err);
 		} finally {
@@ -213,6 +225,22 @@
 					</span>
 				</span>
 			</label>
+			<label class="flex items-start gap-2 text-sm">
+				<input
+					type="checkbox"
+					class="mt-0.5"
+					aria-labelledby="global-ipv6-name"
+					aria-describedby="global-ipv6-help"
+					bind:checked={globalIPv6}
+				/>
+				<span>
+					<span id="global-ipv6-name" class="font-medium">Global IPv6</span>
+					<span id="global-ipv6-help" class="hint block">
+						Gives each client a public IPv6 address of its own, borrowed from your network. Clients
+						need their new config to use it.
+					</span>
+				</span>
+			</label>
 		</section>
 
 		<section class="card flex flex-col gap-4" aria-labelledby="dns-heading">
@@ -247,6 +275,10 @@
 			<dd>{saved.ipv4_subnet} (server {saved.ipv4_address})</dd>
 			<dt class="text-neutral-500 dark:text-neutral-400">IPv6 subnet</dt>
 			<dd>{saved.ipv6_subnet ? `${saved.ipv6_subnet} (server ${saved.ipv6_address})` : 'Off'}</dd>
+			{#if saved.global_ipv6}
+				<dt class="text-neutral-500 dark:text-neutral-400">Global IPv6 pool</dt>
+				<dd class="break-all">{saved.global_ipv6_pool}</dd>
+			{/if}
 			<dt class="text-neutral-500 dark:text-neutral-400">Clients route</dt>
 			<dd>{saved.client_allowed_ips.join(', ')} (everything, over the tunnel)</dd>
 		</dl>

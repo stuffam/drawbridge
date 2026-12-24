@@ -48,6 +48,7 @@ func serverCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	force := flags.Bool("force", false, "with --dns server, use the server's VPN addresses even when nothing answers on them")
 	keepalive := flags.Int("keepalive", -1, "clients' PersistentKeepalive in `seconds` (0 turns it off)")
 	isolation := flags.Bool("client-isolation", true, "block traffic between clients")
+	globalIPv6 := flags.Bool("global-ipv6", false, "give clients public IPv6 addresses from the /64 of the host's uplink")
 	safe := flags.Bool("safe", false, "undo a change that could lock you out (the listen port, removing an admin source, rotating the key) unless `drawbridge server confirm` keeps it within a minute")
 	yes := flags.Bool("yes", false, "with rotate-key: don't ask for confirmation")
 	adminAllow := flags.String("admin-allow", "", "extra sources that may reach the web UI, besides the home network and the VPN: comma-separated `prefixes` inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 (Tailscale), or fc00::/7, or \"none\"")
@@ -171,6 +172,9 @@ func serverCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	}
 	if set["client-isolation"] {
 		p.ClientIsolation = isolation
+	}
+	if set["global-ipv6"] {
+		p.GlobalIPv6 = globalIPv6
 	}
 	if set["admin-allow"] {
 		prefixes := []netip.Prefix{}
@@ -308,6 +312,10 @@ func printSettings(w io.Writer, s views.SettingsView) {
 	if s.IPv6Subnet.IsValid() {
 		ipv6 = fmt.Sprintf("%s in %s", s.IPv6Address, s.IPv6Subnet)
 	}
+	global := "off"
+	if s.GlobalIPv6 {
+		global = fmt.Sprintf("on, clients get addresses in %s", s.GlobalIPv6Pool)
+	}
 	dns := joinAddrs(s.DNS)
 	if dns == "" {
 		dns = "none"
@@ -335,6 +343,7 @@ func printSettings(w io.Writer, s views.SettingsView) {
 		{"Public key", s.PublicKey},
 		{"IPv4", fmt.Sprintf("%s in %s", s.IPv4Address, s.IPv4Subnet)},
 		{"IPv6", ipv6},
+		{"Global IPv6", global},
 		{"MTU", strconv.Itoa(s.MTU)},
 		{"DNS", dns},
 		{"Keepalive", keepalive},

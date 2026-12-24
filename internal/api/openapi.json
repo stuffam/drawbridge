@@ -1073,7 +1073,7 @@
         "description": "Also readable with a read-only API token."
       },
       "patch": {
-        "summary": "Rename a client",
+        "summary": "Change a client",
         "responses": {
           "401": {
             "$ref": "#/components/responses/NotLoggedIn"
@@ -1082,7 +1082,7 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "200": {
-            "description": "The client.",
+            "description": "The client, with its live state. `warning` and `apply_failed` are about applying `inbound_ipv6`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1101,7 +1101,7 @@
             "$ref": "#/components/responses/Conflict"
           }
         },
-        "description": "A client's name never appears in its config or in the tunnel, so renaming doesn't change either.",
+        "description": "Renames a client, or allows or blocks connections to its public IPv6 address. A client's name never appears in its config or in the tunnel, so renaming doesn't change either.",
         "tags": [
           "clients"
         ],
@@ -2598,7 +2598,9 @@
           "keepalive",
           "client_isolation",
           "client_allowed_ips",
-          "admin_allowed"
+          "admin_allowed",
+          "global_ipv6",
+          "global_ipv6_pool"
         ],
         "properties": {
           "interface": {
@@ -2686,6 +2688,17 @@
               "type": "string"
             },
             "description": "Extra sources, as prefixes, that may reach the admin UI besides the home network, loopback, link-local addresses, and the VPN. Each is inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, or fc00::/7."
+          },
+          "global_ipv6": {
+            "type": "boolean",
+            "description": "Clients have public IPv6 addresses, borrowed from the /64 of the host's uplink."
+          },
+          "global_ipv6_pool": {
+            "type": "string",
+            "description": "The /96 the clients' public addresses are in; empty when global_ipv6 is off.",
+            "examples": [
+              "2001:db8:1234:5600:9a3f:21c0::/96"
+            ]
           }
         }
       },
@@ -2728,6 +2741,10 @@
               "type": "string"
             },
             "description": "Replaces the extra admin sources; an empty list removes them all."
+          },
+          "global_ipv6": {
+            "type": "boolean",
+            "description": "Turn clients' public IPv6 addresses on or off. Turning it on needs the VPN to have an IPv6 subnet and the host's uplink a global /64; otherwise it's refused with 400."
           }
         }
       },
@@ -2940,7 +2957,8 @@
           "ipv4",
           "ipv6",
           "public_key",
-          "created_at"
+          "created_at",
+          "inbound_ipv6"
         ],
         "properties": {
           "id": {
@@ -2974,7 +2992,15 @@
           },
           "config_outdated": {
             "type": "boolean",
-            "description": "True when the server's settings (the endpoint, DNS, MTU, keepalive, and so on) or the client's keys have changed since `config_delivered_at`, so the config the client holds no longer matches and it must import the new one. Absent (false) for a client whose config was never handed out. Set in the responses that carry live status (the client list, one client, and the stream), not in the response to a change."
+            "description": "True when the server's settings (the endpoint, DNS, MTU, keepalive, and so on) or the client's keys have changed since `config_delivered_at`, so the config the client holds no longer matches and it must import the new one. Absent (false) for a client whose config was never handed out. Set in the responses that carry live status (the client list, one client, and the stream), and not in the response to a change, except the one to PATCH, which carries it too."
+          },
+          "global_ipv6": {
+            "type": "string",
+            "description": "The client's public IPv6 address; empty when global IPv6 is off. Present only in the responses that carry live status (the client list, one client, the stream, and the response to PATCH), as `config_outdated` is."
+          },
+          "inbound_ipv6": {
+            "type": "boolean",
+            "description": "Connections from the internet may reach the client's public IPv6 address. Kept while global IPv6 is off, with no effect until it's on."
           },
           "peer": {
             "allOf": [
@@ -3004,9 +3030,14 @@
       "ClientPatch": {
         "type": "object",
         "additionalProperties": false,
+        "description": "Omitted fields stay as they are. With both, the client is renamed first, and it keeps its new name if the second change fails.",
         "properties": {
           "name": {
             "type": "string"
+          },
+          "inbound_ipv6": {
+            "type": "boolean",
+            "description": "Allow or block connections from the internet to the client's public IPv6 address. The router's firewall may still block them."
           }
         }
       },

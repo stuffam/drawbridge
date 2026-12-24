@@ -79,8 +79,8 @@ The package's install script runs as root and, on a first install:
 
 - Creates the `drawbridge` system user, and `/etc/drawbridge/secret.key`, the key that encrypts the
   private keys in the database. An upgrade keeps the key it finds.
-- Turns on IPv4 and IPv6 forwarding, now and at every boot, and loads the `wireguard` module, now
-  and at every boot.
+- Turns on IPv4 and IPv6 forwarding, and proxy NDP, now and at every boot, and loads the `wireguard`
+  module, now and at every boot.
 - On a host where the kernel configures IPv6 from router advertisements (a host that uses
   ifupdown), sets `accept_ra` to 2 on the uplink so forwarding doesn't take the host's own IPv6
   address away. It prints a line when it does.
@@ -113,7 +113,7 @@ that setup is done. They're in `journalctl -u drawbridge` too.
 | `/usr/lib/systemd/system/drawbridge.service`, `drawbridge-tunnel.service` | The two services. |
 | `/etc/drawbridge/secret.key` | The key for the database's secrets. |
 | `/var/lib/drawbridge/` | The database, the web UI's TLS certificate (`tls/`), and the saved firewall rules. |
-| `/usr/lib/sysctl.d/90-drawbridge.conf` | Turns on forwarding. |
+| `/usr/lib/sysctl.d/90-drawbridge.conf` | Turns on forwarding, and proxy NDP for [Global IPv6](guides/global-ipv6.md). |
 | `/usr/lib/modules-load.d/drawbridge.conf` | Loads `wireguard` at boot. |
 | `/usr/lib/NetworkManager/conf.d/90-drawbridge.conf` | Leaves `wg0` unmanaged. |
 | `/etc/sysctl.d/91-drawbridge-accept-ra.conf` | Only when the install had to set `accept_ra`. |

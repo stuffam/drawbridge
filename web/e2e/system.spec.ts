@@ -20,10 +20,10 @@ test('the System page runs the host checks, and runs them again on request', asy
 	await expect(page.getByRole('heading', { name: 'System' })).toBeVisible();
 
 	// The daemon runs the real checks against the machine the test runs on, so what each one
-	// finds varies. That there are 13 in a fixed order, each with a status and what it found, doesn't.
+	// finds varies. That there are 14 in a fixed order, each with a status and what it found, doesn't.
 	const section = page.getByRole('region', { name: 'Diagnostics' });
 	const rows = section.getByRole('listitem');
-	await expect(rows).toHaveCount(13);
+	await expect(rows).toHaveCount(14);
 	await expect(rows.first()).toContainText('Tunnel');
 	await expect(rows.last()).toContainText('TLS certificate');
 	for (const row of await rows.all()) {

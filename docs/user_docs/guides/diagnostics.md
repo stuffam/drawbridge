@@ -31,7 +31,7 @@ The Diagnostics card runs the checks when you open the page, and again when you 
 Again**. A check can take a few seconds, because it asks DNS. The list stays up while it runs, and
 the new results replace it together.
 
-At the top is a summary, such as "All 13 checks passed." or "1 failed, 2 warnings, 10 passed.",
+At the top is a summary, such as "All 14 checks passed." or "1 failed, 2 warnings, 11 passed.",
 with the time of the run. Under it, each check shows a colored dot, its result, what it found, and,
 for a warning or a failure, a **Fix:** line. The result is one of four:
 
@@ -62,7 +62,7 @@ WARN  Clock
       WireGuard handshakes, and two-factor codes depend on the time.
       Fix: sudo timedatectl set-ntp true, then timedatectl status. ...
 
-11 passed, 1 warning, 1 failed, 0 skipped
+11 passed, 1 warning, 1 failed, 1 skipped
 ```
 
 The exit status is 1 if any check failed, and 0 otherwise: warnings don't count. A script can use
@@ -91,6 +91,17 @@ They run in this order: the tunnel first, then the host under it, then what's ar
   is on. The kernel then ignores router advertisements, and the host loses its own IPv6 address and
   default route. The package sets `accept_ra` to 2 where it matters, so this is rare. The fix line
   has the exact command. It's skipped when IPv6 is off or the host has no default route.
+- **Global IPv6.** Checks what clients' own public IPv6 addresses depend on, and is skipped while
+  that setting is off. Fails when `net.ipv6.conf.all.proxy_ndp` is 0, so the host doesn't answer
+  for those addresses and replies to them are lost. Turn it on with `sudo sysctl -w
+  net.ipv6.conf.all.proxy_ndp=1`. The package sets it at every boot. It warns when the host's
+  network connection has no usable address in the prefix the addresses come from, so clients' IPv6
+  traffic shares the host's address for now. There are two things to look at: `ip -6 addr show
+  scope global` should list an address in that prefix that isn't marked `deprecated` or
+  `temporary`, and `ip -6 route show default` should show a route on the same interface. It also
+  warns when the prefix has changed and some clients still need their new config, because until
+  then they may be using a former address. It's also skipped if that sysctl or the network can't be
+  read. See [Global IPv6](global-ipv6.md).
 - **VPN subnets and the LAN.** Fails when a VPN subnet overlaps a subnet on your home network, so
   a client can't tell which network an address is on. The VPN's subnet can't be changed after
   setup yet, so move your home network to another subnet on the router. It warns when the host's

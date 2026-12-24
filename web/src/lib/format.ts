@@ -124,6 +124,8 @@ const eventTypes: { kind: string; category: DrawbridgeEvent['category']; label: 
 	{ kind: 'client.paused', category: 'admin', label: 'Paused a client' },
 	{ kind: 'client.resumed', category: 'admin', label: 'Resumed a client' },
 	{ kind: 'client.deleted', category: 'admin', label: 'Deleted a client' },
+	{ kind: 'client.inbound_allowed', category: 'admin', label: 'Allowed inbound connections' },
+	{ kind: 'client.inbound_blocked', category: 'admin', label: 'Blocked inbound connections' },
 	{ kind: 'client.config_viewed', category: 'admin', label: 'Viewed the config' },
 	{ kind: 'client.keys_rotated', category: 'admin', label: "Rotated a client's keys" },
 	{ kind: 'server.settings_changed', category: 'admin', label: 'Changed server settings' },
@@ -224,6 +226,7 @@ const eventTypes: { kind: string; category: DrawbridgeEvent['category']; label: 
 		category: 'system',
 		label: 'Undid a settings change (not kept in time)'
 	},
+	{ kind: 'server.global_prefix_changed', category: 'system', label: 'Adopted a new IPv6 prefix' },
 	{ kind: 'tunnel.drift_corrected', category: 'system', label: 'Corrected drift' }
 ];
 

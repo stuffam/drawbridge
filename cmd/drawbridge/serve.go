@@ -68,6 +68,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 	snapshotKeep := flags.Int("snapshot-keep", snapshot.DefaultKeep, "how many nightly database snapshots to keep")
 	safeApplyWindow := flags.Duration("safe-apply-window", service.DefaultSafeApplyWindow,
 		"how long a settings change that could lock the admin out (the listen port, removing an admin source) waits to be kept before it's undone")
+	globalSettle := flags.Duration("global-prefix-settle", service.DefaultGlobalPrefixSettle,
+		"how long a new global IPv6 prefix on the uplink waits before clients' addresses move to it")
 	tlsDir := flags.String("tls-dir", "", "`directory` of the web UI's TLS certificate (default: tls/ next to the database)")
 	backend := flags.String("backend", "kernel", "WireGuard `backend`: kernel, or fake to develop the web UI without root or WireGuard (nothing reaches the kernel)")
 	pos, err := parseArgs(flags, args)
@@ -114,6 +116,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 	svc.TrafficHourlyRetention = *trafficHourlyRetention
 	svc.SecretKeyPath = *secret
 	svc.SafeApplyWindow = *safeApplyWindow
+	svc.GlobalPrefixSettle = *globalSettle
 	svc.SnapshotDir = snapshot.Dir(*dbPath)
 	svc.SnapshotKeep = *snapshotKeep
 	// The service reads zero as "a day", so that a bare one has the default; off is negative.
@@ -237,8 +240,13 @@ func openService(ctx context.Context, dbPath, secretPath string, fake bool, lanP
 		Log:       log,
 		AdminPort: model.AdminPort,
 		LAN:       lanPrefixes,
+		Global:    detectGlobal(log, lan.DetectGlobal),
 	}
 	if fake {
+		// The fake uplink has a prefix, so global IPv6 can be tried on any machine.
+		rec.Global = func() []lan.GlobalPrefix {
+			return []lan.GlobalPrefix{{Interface: "eth0", Prefix: netip.MustParsePrefix("2001:db8:1234:5600::/64")}}
+		}
 		// The fake tunnel starts up, as drawbridge-tunnel.service would bring the real one.
 		if _, err := rec.Up(ctx); err != nil {
 			_ = st.Close()
@@ -423,6 +431,8 @@ func (d daemon) driftLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			// First, so that the reconcile has an adopted prefix already.
+			d.svc.FollowGlobalPrefix(ctx)
 			d.svc.Sync(ctx)
 			d.svc.PruneSessions(ctx)
 		}

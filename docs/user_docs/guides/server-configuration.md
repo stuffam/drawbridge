@@ -29,12 +29,14 @@ Where clients connect.
   still be reached. The default is 25, and 0 turns it off.
 - **Client isolation** is on by default. Clients can't reach each other through the tunnel.
   Turning it off lets them, and it applies at once.
+- **Global IPv6** gives each client a public IPv6 address of its own. It's off by default. See
+  [Global IPv6](global-ipv6.md).
 
 ## When Clients Get a Change
 
-The endpoint, ports, MTU, DNS, and keepalive are part of each client's config. A client keeps what
-it has until you give it the new config, so after one of them changes the clients that were handed
-a config show as **outdated**. See
+The endpoint, ports, MTU, DNS, keepalive, and a client's public IPv6 address are part of each
+client's config. A client keeps what it has until you give it the new config, so after one of them
+changes the clients that were handed a config show as **outdated**. See
 [Client configuration](client-configuration.md#when-a-client-config-is-outdated). Client isolation
 is the exception, because it's enforced on the server.
 
@@ -54,7 +56,8 @@ confirm` and `server revert` do what the bar's buttons do.
 
 The Addressing card shows the tunnel's interface (`wg0`), the VPN's IPv4 subnet and, if it has one,
 its IPv6 subnet, the server's own address in each, and what clients send through the tunnel
-(everything). It's for reading: the subnets can't be changed yet while clients exist.
+(everything). With Global IPv6 on, it also shows the range clients' public addresses are in. It's
+for reading: the subnets can't be changed yet while clients exist.
 
 ## DNS
 

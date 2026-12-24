@@ -30,6 +30,7 @@ cover the bigger jobs in full.
 | `client resume NAME` | Puts a paused client back. |
 | `client rename NAME NEW-NAME` | Renames a client. Its config and keys don't change. |
 | `client delete NAME` | Deletes a client. It asks first; `--yes` skips that. |
+| `client inbound NAME allow` | Lets devices outside the VPN open connections to the client's public IPv6 address. `client inbound NAME block` stops that, and is the default. See [Global IPv6](global-ipv6.md#letting-connections-in). |
 | `client config NAME` | Prints the client's WireGuard config. Save it as a file for a laptop: `sudo drawbridge client config laptop > laptop.conf`. |
 | `client qr NAME` | Shows the config as a QR code to scan with the WireGuard app. |
 | `client rotate-keys NAME` | Gives the client new keys. The config it holds stops working until it imports the new one. It asks first; `--yes` skips that. |
@@ -41,7 +42,7 @@ afterward. A client whose config has changed since shows as `outdated`.
 
 `server show` prints the settings, and any change that is waiting to be kept. `server set` changes
 them. Changes apply to the tunnel right away. A client's config picks up a new endpoint, port, MTU,
-DNS, or keepalive when the client gets the config again.
+DNS, keepalive, or public IPv6 address when the client gets the config again.
 
 | Flag of `server set` | What it sets |
 |---|---|
@@ -51,6 +52,7 @@ DNS, or keepalive when the client gets the config again.
 | `--dns LIST` | The DNS servers clients get: comma-separated addresses, `server` (the server's own VPN addresses, if a resolver answers a test query on them), or `none`. With `--force`, `server` uses the VPN addresses even when nothing answers. |
 | `--keepalive SECONDS` | How often clients send a keepalive. `0` turns it off. |
 | `--client-isolation=false` | Lets clients reach each other. Clients are isolated by default. |
+| `--global-ipv6=true` | Gives each client a public IPv6 address of its own. `--global-ipv6=false` turns it off, which is the default. See [Global IPv6](global-ipv6.md). |
 | `--admin-allow LIST` | Extra networks that may reach the web UI, besides your home network and the VPN: comma-separated ranges inside `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` (Tailscale), or `fc00::/7`, or `none`. It replaces the whole list, so name every range you want. |
 
 Some changes can cut you off from the web UI: changing the listen port, removing a source from

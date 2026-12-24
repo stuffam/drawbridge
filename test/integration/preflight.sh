@@ -56,6 +56,7 @@ fi
 ruleset='table inet dbpreflight {
 	set allowed { type ipv4_addr; flags interval; elements = { 10.0.0.0/8 } }
 	chain input { type filter hook input priority filter; tcp dport 51821 ip saddr != @allowed drop; }
+	chain inbound { type filter hook forward priority filter; oifname "wg0" ct state != { established, related } drop; }
 	chain mss { type filter hook forward priority mangle; oifname "wg0" tcp flags syn tcp option maxseg size set rt mtu; }
 	chain post { type nat hook postrouting priority srcnat; ip saddr 10.8.0.0/24 masquerade; ip6 saddr fd00::/64 masquerade; }
 }'
@@ -75,9 +76,11 @@ if [ $root = yes ] && "${as_root[@]}" sh -c "command -v ip" >/dev/null; then
 			ip -n "$ns" link add wgpreflight type wireguard
 		probe "veth pairs" "veth pairs (on the host: sudo modprobe veth)" \
 			ip -n "$ns" link add vpreflight0 type veth peer name vpreflight1
-		probe "nftables (sets, NAT, MSS clamping)" \
-			"nftables NAT (on the host: sudo modprobe -a nf_tables nft_chain_nat nft_masq)" \
+		probe "nftables (sets, NAT, connection tracking, MSS clamping)" \
+			"nftables NAT and connection tracking (on the host: sudo modprobe -a nf_tables nft_chain_nat nft_masq nft_ct)" \
 			ip netns exec "$ns" nft -f - <<<"$ruleset"
+		probe "proxy NDP entries" "IPv6 proxy NDP entries (ip neigh add proxy)" \
+			ip -n "$ns" neigh add proxy 2001:db8::1 dev lo
 		"${as_root[@]}" ip netns del "$ns"
 	else
 		echo "network namespaces: $out"

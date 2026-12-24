@@ -6,11 +6,15 @@
 package lan
 
 import (
+	"cmp"
 	"net/netip"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/stuffam/drawbridge/internal/ipam"
+	"github.com/stuffam/drawbridge/internal/model"
 )
 
 // Always-allowed sources: the host itself, and link-local neighbors, which can only be on
@@ -77,6 +81,9 @@ type route struct {
 	Links []int
 	// Gateway is set when the next hop is a router rather than the destination itself.
 	Gateway bool
+	// Metric is the route's priority: of two routes to one destination, the kernel uses the
+	// one with the lower metric.
+	Metric int
 }
 
 // selectLAN picks the LAN's subnets: routes without a gateway (on-link) that leave by
@@ -138,6 +145,59 @@ func flattenAddrs(in map[int][]addrInfo, keep func(addrInfo) bool) map[int][]net
 	return out
 }
 
+// GlobalPrefix is a public IPv6 /64 on one of the uplinks, which clients' global addresses
+// can be taken from.
+type GlobalPrefix struct {
+	Interface string
+	Prefix    netip.Prefix
+}
+
+// selectGlobal picks the /64s to take global addresses from: on-link and public
+// (2000::/3), on an interface that has the IPv6 default route, and holding an address of
+// this machine's there that is neither temporary nor deprecated. An interface whose name
+// couldn't be rendered into the firewall's ruleset is left out. The interface that the host's
+// own IPv6 traffic leaves by, whose default route has the lowest metric, comes first, because
+// callers take the first match and clients' traffic leaves the same way. Interfaces with the
+// same metric are sorted by name, and each one's prefixes by address.
+func selectGlobal(routes []route, addrs map[int][]addrInfo, names map[int]string) []GlobalPrefix {
+	// Each uplink's lowest default-route metric, by link and by the name it's sorted under.
+	uplinks := map[int]int{}
+	metrics := map[string]int{}
+	for _, r := range routes {
+		if r.Dst.Bits() != 0 || !r.Dst.Addr().Is6() {
+			continue
+		}
+		for _, l := range r.Links {
+			if m, ok := uplinks[l]; !ok || r.Metric < m {
+				uplinks[l], metrics[names[l]] = r.Metric, r.Metric
+			}
+		}
+	}
+	stable := stableAddrs(addrs)
+	var out []GlobalPrefix
+	for _, r := range routes {
+		if r.Gateway || ipam.ValidateGlobal(r.Dst) != nil {
+			continue
+		}
+		for _, l := range r.Links {
+			name := names[l]
+			if _, ok := uplinks[l]; ok && model.ValidInterfaceName(name) && slices.ContainsFunc(stable[l], r.Dst.Contains) {
+				out = append(out, GlobalPrefix{Interface: name, Prefix: r.Dst})
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b GlobalPrefix) int {
+		if c := cmp.Compare(metrics[a.Interface], metrics[b.Interface]); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.Interface, b.Interface); c != 0 {
+			return c
+		}
+		return a.Prefix.Addr().Compare(b.Prefix.Addr())
+	})
+	return slices.Compact(out)
+}
+
 // HostAddr is one of this machine's addresses.
 type HostAddr struct {
 	Interface string
@@ -155,12 +215,14 @@ type Snapshot struct {
 	// LAN is what Detect returns.
 	LAN   []netip.Prefix
 	Addrs []HostAddr
+	// Global is what DetectGlobal returns.
+	Global []GlobalPrefix
 }
 
 // snapshot builds a Snapshot. names maps an interface's index to its name; a link
 // without one is left out.
 func snapshot(routes []route, addrs map[int][]addrInfo, names map[int]string) Snapshot {
-	snap := Snapshot{LAN: selectLAN(routes, plainAddrs(addrs))}
+	snap := Snapshot{LAN: selectLAN(routes, plainAddrs(addrs)), Global: selectGlobal(routes, addrs, names)}
 	uplinks4, uplinks6 := map[string]bool{}, map[string]bool{}
 	for _, r := range routes {
 		if r.Dst.Bits() != 0 {

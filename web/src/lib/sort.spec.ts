@@ -10,6 +10,7 @@ const client = (name: string, ipv4: string, over: Partial<Client> = {}): Client 
 	enabled: true,
 	ipv4,
 	ipv6: '',
+	inbound_ipv6: false,
 	public_key: 'k',
 	created_at: '2026-09-26T10:00:00Z',
 	...over

@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	"github.com/stuffam/drawbridge/internal/lan"
 	"github.com/stuffam/drawbridge/internal/version"
+	"github.com/stuffam/drawbridge/internal/views"
 )
 
 var builtUI = fstest.MapFS{
@@ -328,5 +331,73 @@ func TestOpenAPIIsServedWithTheVersion(t *testing.T) {
 	}
 	if doc.Info.Version != strings.TrimPrefix(version.Version, "v") || strings.HasPrefix(doc.Info.Version, "v") {
 		t.Fatalf("info.version %q, want %q without the v", doc.Info.Version, version.Version)
+	}
+}
+
+func TestGlobalIPv6OverTheAPI(t *testing.T) {
+	f := newTokenFixture(t)
+	b := f.admin
+	on, off := true, false
+	patch := views.SettingsPatch{GlobalIPv6: &on}
+	client := "/api/clients/" + f.clientID
+
+	// With no prefix to share, turning it on is the caller's mistake, and says why.
+	r := b.expect(http.StatusBadRequest, "PATCH", "/api/server", patch)
+	if !strings.Contains(r.errorText(), "no global IPv6 /64") {
+		t.Errorf("no prefix: %s", r.body)
+	}
+	// Off, the settings and the client say "" rather than leaving the fields out.
+	for path, field := range map[string]string{"/api/server": `"global_ipv6_pool":""`, client: `"global_ipv6":""`} {
+		if r := b.expect(http.StatusOK, "GET", path, nil); !strings.Contains(string(r.body), field) {
+			t.Errorf("GET %s lacks %s: %s", path, field, r.body)
+		}
+	}
+
+	// Inbound can be chosen while it's off; a change and a rename happen together.
+	name, yes := "laptop", true
+	var res views.ClientResult
+	b.expect(http.StatusOK, "PATCH", client, views.ClientPatch{Name: &name, InboundIPv6: &yes}).decode(t, &res)
+	if res.Client.Name != "laptop" || !res.Client.InboundIPv6 || res.Client.Peer == nil || res.ApplyFailed {
+		t.Errorf("rename and inbound: %+v", res)
+	}
+
+	f.svc.Rec.Global = func() []lan.GlobalPrefix {
+		return []lan.GlobalPrefix{{Interface: "eth0", Prefix: netip.MustParsePrefix("2001:db8:1234:5600::/64")}}
+	}
+	var changed views.SettingsResult
+	b.expect(http.StatusOK, "PATCH", "/api/server", patch).decode(t, &changed)
+	if !changed.Settings.GlobalIPv6 || changed.Settings.GlobalIPv6Pool.Bits() != 96 {
+		t.Fatalf("on: %+v", changed.Settings)
+	}
+	var settings views.SettingsView
+	b.expect(http.StatusOK, "GET", "/api/server", nil).decode(t, &settings)
+	if !settings.GlobalIPv6 || settings.GlobalIPv6Pool != changed.Settings.GlobalIPv6Pool {
+		t.Errorf("read back: %+v", settings)
+	}
+	var got views.ClientView
+	b.expect(http.StatusOK, "GET", client, nil).decode(t, &got)
+	if got.GlobalIPv6 == nil || !settings.GlobalIPv6Pool.Contains(*got.GlobalIPv6) || !got.InboundIPv6 {
+		t.Errorf("the client: %+v", got)
+	}
+	no := false
+	b.expect(http.StatusOK, "PATCH", client, views.ClientPatch{InboundIPv6: &no}).decode(t, &res)
+	b.expect(http.StatusOK, "GET", client, nil).decode(t, &got)
+	if res.Client.InboundIPv6 || got.InboundIPv6 {
+		t.Errorf("blocked: %+v, %+v", res.Client, got)
+	}
+	b.expect(http.StatusNotFound, "PATCH", "/api/clients/nobody", views.ClientPatch{InboundIPv6: &yes})
+
+	// A token reads the clients' addresses, and still not the settings.
+	if r := f.with(t, f.secret, "GET", "/api/clients"); r.status != http.StatusOK ||
+		!strings.Contains(string(r.body), got.GlobalIPv6.String()) {
+		t.Errorf("clients by token: %d %s", r.status, r.body)
+	}
+	if r := f.with(t, f.secret, "GET", "/api/server"); r.status != http.StatusForbidden {
+		t.Errorf("settings by token: %d, want 403", r.status)
+	}
+
+	b.expect(http.StatusOK, "PATCH", "/api/server", views.SettingsPatch{GlobalIPv6: &off}).decode(t, &changed)
+	if changed.Settings.GlobalIPv6 || changed.Settings.GlobalIPv6Pool.IsValid() {
+		t.Errorf("off: %+v", changed.Settings)
 	}
 }

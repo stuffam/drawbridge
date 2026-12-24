@@ -171,8 +171,8 @@ a rootless Docker container on a spare host) could take the job by changing its 
 - `ip` (iproute2) and `nft` (nftables), plus `git`, `curl`, and `tar` (setup-go downloads Go).
   On an Ubuntu or Debian image: `apt-get install -y --no-install-recommends iproute2 nftables`.
 - These kernel modules loaded on the host, since a rootless container can't load them:
-  `sudo modprobe -a wireguard veth nf_tables nft_chain_nat nft_masq`. To keep them loaded across
-  reboots, list them in `/etc/modules-load.d/drawbridge-ci.conf`. The preflight tries each
+  `sudo modprobe -a wireguard veth nf_tables nft_chain_nat nft_masq nft_ct`. To keep them loaded
+  across reboots, list them in `/etc/modules-load.d/drawbridge-ci.conf`. The preflight tries each
   feature in a throwaway network namespace rather than looking for module names, since
   `nft_rt` and `nft_exthdr`, for example, are part of `nf_tables`.
 
@@ -409,7 +409,7 @@ only sign a session actually ended.
 
 ## 8. Diagnostics: `drawbridge doctor` (the first M5 slice)
 
-`drawbridge doctor` asks the daemon (`GET /v1/diagnostics` on the control socket) to run the 13
+`drawbridge doctor` asks the daemon (`GET /v1/diagnostics` on the control socket) to run the 14
 checks of docs/PLAN.md §6.6. The daemon reads the host: the kernel's sysctls, its routing table,
 `nft -j list ruleset`, the resolver, and the disk.
 
@@ -463,7 +463,7 @@ checks of docs/PLAN.md §6.6. The daemon reads the host: the kernel's sysctls, i
 - `[UNVERIFIED]` Limiting TCP 51821 to one address in the provider's firewall, and nothing else,
   closes the exposure. (With no rule for the port the probes timed out, which is the provider's
   firewall doing it; the item above separates that from Drawbridge's own layers.)
-- `[UNVERIFIED]` The System page (the pulse icon in the header) lists the same 13 checks, in the
+- `[UNVERIFIED]` The System page (the pulse icon in the header) lists the same 14 checks, in the
   same order, with the same results as `sudo drawbridge doctor`, and **Run Again** gives a fresh
   set. With nobody connected, `sudo sysctl -w net.ipv4.ip_forward=0` makes the next run show
   Forwarding sysctls as Failed, with the command that turns it back on; running that command
@@ -1797,3 +1797,40 @@ and the candidate that's tried is `v0.1.0-rc.2`. The first final release, `v0.1.
   and the System page's links to the backup and snapshot guides open under `v0.1` too. On a
   pre-release or a build between releases it opens `dev`. The icon hasn't been clicked on an
   installed `v0.1.0`.
+
+## 21. Global IPv6 for clients (built ahead of the rest of M6)
+
+Public IPv6 addresses for clients by proxy NDP (docs/PLAN.md §5.2, ADR 0014).
+
+What has run, and where: `TestGlobalIPv6` passes in unprivileged network namespaces on the reference
+platform's kernel (6.18, 2026-12-23), with nft 1.0.9 and with the host's own. It uses real WireGuard
+and stand-ins for the router, the LAN, and the internet. The client's own address was seen outside,
+inbound was blocked until it was allowed, the proxy entries came back after the uplink's link went
+down and up, a paused client wasn't answered for, a new prefix kept the old config working through
+NAT66, an entry that wasn't Drawbridge's survived, and `tunnel down` left none of its own. The
+installed service, a real client, a real router, and a real ISP have not been part of any of it.
+
+- `[UNVERIFIED]` Turning it on, on a host whose uplink has a public /64: check **Global IPv6** in
+  Settings and save. The Addressing card shows a pool inside the uplink's /64, every client that was
+  handed a config shows as outdated, and `ip -6 neigh show proxy` lists one address for each client
+  that isn't paused.
+- `[UNVERIFIED]` A phone on a mobile network, with its new config, shows its own global address on a
+  site such as test-ipv6.com, the one on its page in the web UI, and the site says the browser
+  prefers IPv6. Before the new config, the same phone showed the host's address.
+- `[UNVERIFIED]` Inbound works only when it's allowed. With a server listening on the client and the
+  router's IPv6 firewall letting the port through to the client's address, a connection from outside
+  the home network times out until **Allow Inbound Connections** is checked, then works, and a new
+  one times out again after it's unchecked. The same from a device on the LAN, which needs nothing
+  from the router.
+- `[UNVERIFIED]` Both survive a reboot: afterward the phone shows its own global address without a
+  new config, and the client that allows inbound is reachable and another one isn't.
+- `[UNVERIFIED]` `sudo drawbridge doctor` passes 14 of 14 with the setting on and every client's
+  config current. With it off, Global IPv6 is a skip and the other 13 pass.
+- `[UNVERIFIED]` Turning it off: the phone's config from while it was on still has IPv6, now from
+  the host's address, and `ip -6 neigh show proxy` lists none of Drawbridge's addresses.
+- `[UNVERIFIED]` When the ISP changes the prefix, the log says "Adopted a new IPv6 prefix" a little
+  over 5 minutes later, clients show as outdated, and one on the old config still has IPv6, from the
+  host's address.
+- `[UNVERIFIED]` Upgrading an installed v0.1.0 migrates the database from 11 to 12 with a
+  `pre-migration-v11` snapshot, leaves the tunnel up, flags no client as outdated, and sets
+  `net.ipv6.conf.all.proxy_ndp` to 1.

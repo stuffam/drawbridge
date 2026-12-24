@@ -123,7 +123,7 @@
 	});
 	$effect(() =>
 		onLiveEvent((e) => {
-			if (e.kind === 'server.settings_changed') {
+			if (e.kind === 'server.settings_changed' || e.kind === 'server.global_prefix_changed') {
 				void loadSettings();
 				void loadChecks();
 			}

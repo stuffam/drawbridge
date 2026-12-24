@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -90,6 +91,11 @@ type Service struct {
 	SafeApplyWindow time.Duration
 	// safe is the state of the change on probation.
 	safe safeApply
+	// GlobalPrefixSettle is how long the uplink's new global IPv6 prefix waits before it's
+	// adopted; zero means DefaultGlobalPrefixSettle (globalipv6.go).
+	GlobalPrefixSettle time.Duration
+	// globalFollow is the prefix waiting to be adopted.
+	globalFollow globalFollow
 }
 
 func (s *Service) now() time.Time {
@@ -150,6 +156,9 @@ type SettingsPatch struct {
 	Keepalive       *int
 	ClientIsolation *bool
 	AdminAllowed    *[]netip.Prefix
+	// GlobalIPv6 turns clients' public IPv6 addresses on or off. Turning it on needs the VPN
+	// to have an IPv6 subnet and the uplink a global /64.
+	GlobalIPv6 *bool
 	// SafeApply puts a change that could cut the admin off (needsConfirmation) on probation:
 	// it's undone unless it's kept in time. A change that can't isn't affected.
 	SafeApply bool
@@ -157,7 +166,12 @@ type SettingsPatch struct {
 
 // UpdateSettings applies a patch.
 func (s *Service) UpdateSettings(ctx context.Context, p SettingsPatch) (model.Settings, Applied, error) {
-	return s.changeSettings(ctx, "server.settings_changed", "server settings", p.SafeApply, func(st *model.Settings) error {
+	// The uplink is read before the transaction, not inside it.
+	var detected []netip.Prefix
+	if p.GlobalIPv6 != nil && *p.GlobalIPv6 {
+		detected = s.usablePrefixes()
+	}
+	return s.changeSettings(ctx, Event{Kind: "server.settings_changed"}, "server settings", p.SafeApply, func(st *model.Settings) error {
 		if p.EndpointHost != nil {
 			st.EndpointHost = model.NormalizeHost(*p.EndpointHost)
 		}
@@ -191,8 +205,16 @@ func (s *Service) UpdateSettings(ctx context.Context, p SettingsPatch) (model.Se
 		if p.AdminAllowed != nil {
 			st.AdminAllowed = model.NormalizePrefixes(*p.AdminAllowed)
 		}
+		if p.GlobalIPv6 != nil {
+			if *p.GlobalIPv6 && !st.GlobalIPv6 {
+				if err := turnOnGlobal(st, detected); err != nil {
+					return err
+				}
+			}
+			st.GlobalIPv6 = *p.GlobalIPv6
+		}
 		return nil
-	})
+	}, settingsChanges)
 }
 
 // RotateServerKey gives the server a new key pair. Every client's config holds the old public
@@ -205,18 +227,20 @@ func (s *Service) RotateServerKey(ctx context.Context, safe bool) (model.Setting
 	if err != nil {
 		return model.Settings{}, Applied{}, err
 	}
-	return s.changeSettings(ctx, "server.key_rotated", "the server's new key", safe, func(st *model.Settings) error {
-		st.PrivateKey = key
-		return nil
-	})
+	return s.changeSettings(ctx, Event{Kind: "server.key_rotated"}, "the server's new key", safe,
+		func(st *model.Settings) error {
+			st.PrivateKey = key
+			return nil
+		}, settingsChanges)
 }
 
 // changeSettings is the path every settings change takes: edit the settings, save them (on
 // probation when safe is set and needsConfirmation says the change could lock the admin out),
-// record the event of that kind, and apply them to the tunnel. what names the change for the
-// warning when applying fails.
-func (s *Service) changeSettings(ctx context.Context, kind, what string, safe bool,
-	edit func(*model.Settings) error) (model.Settings, Applied, error) {
+// record event with what describe says changed, and apply them to the tunnel. what names the
+// change for the warning when applying fails.
+func (s *Service) changeSettings(ctx context.Context, event Event, what string, safe bool,
+	edit func(*model.Settings) error,
+	describe func(before, after model.Settings) map[string]string) (model.Settings, Applied, error) {
 	var before model.Settings
 	var decide func(before, after model.Settings) *store.Probation
 	if safe {
@@ -236,7 +260,7 @@ func (s *Service) changeSettings(ctx context.Context, kind, what string, safe bo
 	if err != nil {
 		return model.Settings{}, Applied{}, err
 	}
-	changes := settingsChanges(before, updated)
+	changes := describe(before, updated)
 	if len(changes) == 0 {
 		return updated, Applied{}, nil
 	}
@@ -246,7 +270,12 @@ func (s *Service) changeSettings(ctx context.Context, kind, what string, safe bo
 		s.setCachedPending(pending)
 		changes["waiting_to_be_kept"] = s.safeApplyWindow().String()
 	}
-	s.record(ctx, Event{Kind: kind, Data: changes})
+	event.Data = changes
+	s.record(ctx, event)
+	// AdGuard Home's clients have the global addresses among their ids.
+	if before.GlobalIPv6 != updated.GlobalIPv6 || !slices.Equal(before.GlobalPrefixes, updated.GlobalPrefixes) {
+		s.nudgeAdGuard()
+	}
 	applied := s.apply(ctx, what)
 	applied.Pending = pending
 	return updated, applied, nil
@@ -275,6 +304,7 @@ func settingsChanges(a, b model.Settings) map[string]string {
 	diff("keepalive", a.Keepalive, b.Keepalive)
 	diff("client_isolation", a.ClientIsolation, b.ClientIsolation)
 	diff("admin_allowed", a.AdminAllowed, b.AdminAllowed)
+	diff("global_ipv6", a.GlobalIPv6, b.GlobalIPv6)
 	// Only the public keys: the private key never leaves the settings.
 	diff("server_public_key", a.PublicKey(), b.PublicKey())
 	return out
@@ -363,6 +393,9 @@ type ClientStatus struct {
 	// shown as a QR code) no longer matches what the server would hand out now: the client
 	// needs to import it again. A client whose config was never handed out isn't outdated.
 	ConfigOutdated bool
+	// GlobalIPv6 is the client's public IPv6 address under the current prefix, or the zero
+	// address when global IPv6 is off.
+	GlobalIPv6 netip.Addr
 }
 
 // configOutdated reports whether the config last handed out for c differs from the one the
@@ -395,6 +428,7 @@ func (s *Service) clients(ctx context.Context, st model.Settings) ([]ClientStatu
 	out := make([]ClientStatus, len(clients))
 	for i, c := range clients {
 		out[i] = ClientStatus{Client: c, ConfigOutdated: configOutdated(st, c)}
+		out[i].GlobalIPv6, _ = st.GlobalAddr(c)
 		if p, ok := peers[c.PublicKey.String()]; ok {
 			out[i].Peer = &p
 		}
@@ -416,6 +450,7 @@ func (s *Service) Client(ctx context.Context, ref store.Ref) (ClientStatus, erro
 		return ClientStatus{}, err
 	}
 	cs := ClientStatus{Client: c, ConfigOutdated: configOutdated(st, c)}
+	cs.GlobalIPv6, _ = st.GlobalAddr(c)
 	if p, ok := s.peers(ctx)[c.PublicKey.String()]; ok {
 		cs.Peer = &p
 	}

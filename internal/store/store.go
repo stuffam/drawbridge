@@ -359,12 +359,16 @@ func (s *Store) readSettings(ctx context.Context, q queryer) (model.Settings, er
 		ipv4, ipv6, dns, allowedIPs string
 		adminAllowed                string
 		isolation                   bool
+		globalTag                   int64
+		globalPrefixes              string
 	)
 	err := q.QueryRowContext(ctx, `SELECT iface, listen_port, endpoint_host, endpoint_port,
 		private_key_enc, mtu, ipv4_cidr, ipv6_cidr, dns, keepalive, client_isolation,
-		client_allowed_ips, admin_allowed FROM server WHERE id = 1`).Scan(
+		client_allowed_ips, admin_allowed, global_ipv6, global_ipv6_tag, global_ipv6_prefixes
+		FROM server WHERE id = 1`).Scan(
 		&st.Interface, &listenPort, &st.EndpointHost, &endpointPort, &keyEnc, &st.MTU,
-		&ipv4, &ipv6, &dns, &st.Keepalive, &isolation, &allowedIPs, &adminAllowed)
+		&ipv4, &ipv6, &dns, &st.Keepalive, &isolation, &allowedIPs, &adminAllowed,
+		&st.GlobalIPv6, &globalTag, &globalPrefixes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.Settings{}, ErrNotInitialized
 	}
@@ -393,6 +397,10 @@ func (s *Store) readSettings(ctx context.Context, q queryer) (model.Settings, er
 	if err := json.Unmarshal([]byte(adminAllowed), &st.AdminAllowed); err != nil {
 		return model.Settings{}, fmt.Errorf("stored admin sources: %w", err)
 	}
+	st.GlobalTag = uint32(globalTag) //nolint:gosec // G115: written from a uint32.
+	if err := json.Unmarshal([]byte(globalPrefixes), &st.GlobalPrefixes); err != nil {
+		return model.Settings{}, fmt.Errorf("stored global prefixes: %w", err)
+	}
 	return st, nil
 }
 
@@ -409,6 +417,10 @@ func (s *Store) writeSettings(ctx context.Context, tx *sql.Tx, st model.Settings
 	if err != nil {
 		return err
 	}
+	globalPrefixes, err := json.Marshal(cmpNonNil(st.GlobalPrefixes))
+	if err != nil {
+		return err
+	}
 	ipv6 := ""
 	if st.IPv6.IsValid() {
 		ipv6 = st.IPv6.String()
@@ -416,17 +428,19 @@ func (s *Store) writeSettings(ctx context.Context, tx *sql.Tx, st model.Settings
 	args := []any{st.Interface, int(st.ListenPort), st.EndpointHost, int(st.EndpointPort),
 		s.sealer.SealKey(st.PrivateKey, serverKeyPurpose), st.MTU, st.IPv4.String(), ipv6,
 		string(dns), st.Keepalive, st.ClientIsolation, string(allowedIPs), string(adminAllowed),
-		s.timestamp()}
+		st.GlobalIPv6, int64(st.GlobalTag), string(globalPrefixes), s.timestamp()}
 	if insert {
 		_, err = tx.ExecContext(ctx, `INSERT INTO server (id, iface, listen_port, endpoint_host,
 			endpoint_port, private_key_enc, mtu, ipv4_cidr, ipv6_cidr, dns, keepalive,
-			client_isolation, client_allowed_ips, admin_allowed, updated_at)
-			VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, args...)
+			client_isolation, client_allowed_ips, admin_allowed, global_ipv6, global_ipv6_tag,
+			global_ipv6_prefixes, updated_at)
+			VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, args...)
 	} else {
 		_, err = tx.ExecContext(ctx, `UPDATE server SET iface = ?, listen_port = ?,
 			endpoint_host = ?, endpoint_port = ?, private_key_enc = ?, mtu = ?, ipv4_cidr = ?,
 			ipv6_cidr = ?, dns = ?, keepalive = ?, client_isolation = ?, client_allowed_ips = ?,
-			admin_allowed = ?, updated_at = ? WHERE id = 1`, args...)
+			admin_allowed = ?, global_ipv6 = ?, global_ipv6_tag = ?, global_ipv6_prefixes = ?,
+			updated_at = ? WHERE id = 1`, args...)
 	}
 	return err
 }
@@ -440,7 +454,7 @@ func cmpNonNil(ps []netip.Prefix) []netip.Prefix {
 }
 
 const clientColumns = `id, name, enabled, ipv4, ipv6, public_key, private_key_enc, psk_enc,
-	created_at, updated_at, delivered_hash, delivered_at`
+	created_at, updated_at, delivered_hash, delivered_at, inbound_ipv6`
 
 // Clients returns every client, ordered by IPv4 address.
 func (s *Store) Clients(ctx context.Context) ([]model.Client, error) {
@@ -521,7 +535,7 @@ func (s *Store) scanClient(rows *sql.Rows) (model.Client, error) {
 		deliveredAt          sql.NullString
 	)
 	if err := rows.Scan(&c.ID, &c.Name, &c.Enabled, &ipv4, &ipv6, &pub, &keyEnc, &pskEnc,
-		&createdAt, &updatedAt, &c.ConfigHash, &deliveredAt); err != nil {
+		&createdAt, &updatedAt, &c.ConfigHash, &deliveredAt, &c.InboundIPv6); err != nil {
 		return model.Client{}, err
 	}
 	var err error
@@ -638,6 +652,25 @@ func (s *Store) SetEnabled(ctx context.Context, ref Ref, enabled bool) (model.Cl
 		updated = c
 		_, err = tx.ExecContext(ctx, `UPDATE clients SET enabled = ?, updated_at = ? WHERE id = ?`,
 			enabled, formatTime(c.UpdatedAt), c.ID)
+		return err
+	})
+	return updated, err
+}
+
+// SetInboundIPv6 allows (true) or blocks (false) connections that a client didn't start from
+// reaching its global IPv6 address.
+func (s *Store) SetInboundIPv6(ctx context.Context, ref Ref, allowed bool) (model.Client, error) {
+	var updated model.Client
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		c, err := s.client(ctx, tx, ref)
+		if err != nil {
+			return err
+		}
+		c.InboundIPv6 = allowed
+		c.UpdatedAt = s.now().UTC()
+		updated = c
+		_, err = tx.ExecContext(ctx, `UPDATE clients SET inbound_ipv6 = ?, updated_at = ? WHERE id = ?`,
+			allowed, formatTime(c.UpdatedAt), c.ID)
 		return err
 	})
 	return updated, err

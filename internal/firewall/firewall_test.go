@@ -27,23 +27,76 @@ var rules = Rules{
 	),
 }
 
+// globalRules are rules with global IPv6 on: the uplink has the current pool's prefix, there is
+// one former pool, and one client allows inbound connections.
+func globalRules() Rules {
+	r := rules
+	r.GlobalPool = netip.MustParsePrefix("2001:db8:1234:5600:a1b2:c3d4::/96")
+	r.GlobalUplink = "eth0"
+	r.FormerPools = []netip.Prefix{netip.MustParsePrefix("2001:db8:ffff:1:a1b2:c3d4::/96")}
+	r.InboundAllowed = []netip.Addr{netip.MustParseAddr("2001:db8:1234:5600:a1b2:c3d4:0:23")}
+	return r
+}
+
 func TestRenderGolden(t *testing.T) {
-	rs := Render(rules)
-	golden := filepath.Join("testdata", "ruleset.nft")
-	if os.Getenv("UPDATE_GOLDEN") != "" {
-		if err := os.WriteFile(golden, []byte(rs.Text), 0o644); err != nil {
-			t.Fatal(err)
+	// ruleset.nft is what every release before global IPv6 rendered. It must not change while
+	// global IPv6 has never been on.
+	for name, r := range map[string]Rules{"ruleset.nft": rules, "global.nft": globalRules()} {
+		t.Run(name, func(t *testing.T) {
+			rs := Render(r)
+			golden := filepath.Join("testdata", name)
+			if os.Getenv("UPDATE_GOLDEN") != "" {
+				if err := os.WriteFile(golden, []byte(rs.Text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want, err := os.ReadFile(golden)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rs.Text != string(want) {
+				t.Fatalf("ruleset differs from %s (UPDATE_GOLDEN=1 rewrites it):\n%s", golden, rs.Text)
+			}
+			if !strings.Contains(rs.Text, `comment "drawbridge rev `+rs.Revision+`"`) {
+				t.Fatal("the table comment doesn't carry the revision")
+			}
+		})
+	}
+}
+
+// While the uplink lacks the current prefix (early in boot, say), nothing routes the pool back
+// here, so it's masqueraded everywhere like a former one, and inbound is still filtered.
+func TestGlobalPoolWithoutUplinkIsMasqueraded(t *testing.T) {
+	r := globalRules()
+	r.GlobalUplink = ""
+	text := Render(r).Text
+	want := "\t\tip6 saddr 2001:db8:1234:5600:a1b2:c3d4::/96 oifname != \"wg0\" masquerade\n"
+	if !strings.Contains(text, want) {
+		t.Errorf("the ruleset lacks %q:\n%s", want, text)
+	}
+	if !strings.Contains(text, inboundDrop) {
+		t.Errorf("the ruleset lacks the inbound drop:\n%s", text)
+	}
+}
+
+const inboundDrop = "ip6 daddr != @inbound_allowed6 ct state != { established, related } drop\n"
+
+// Turned off again, global IPv6 leaves only former pools, which clients' old configs still use:
+// they're masqueraded, and no connection from outside reaches them.
+func TestFormerPoolsStayFilteredWhenOff(t *testing.T) {
+	r := globalRules()
+	r.FormerPools = append([]netip.Prefix{r.GlobalPool}, r.FormerPools...)
+	r.GlobalPool, r.GlobalUplink, r.InboundAllowed = netip.Prefix{}, "", nil
+	text := Render(r).Text
+	for _, want := range []string{
+		"ip6 daddr { 2001:db8:1234:5600:a1b2:c3d4::/96, 2001:db8:ffff:1:a1b2:c3d4::/96 } " + inboundDrop,
+		"ip6 saddr 2001:db8:1234:5600:a1b2:c3d4::/96 oifname != \"wg0\" masquerade\n",
+		"ip6 saddr 2001:db8:ffff:1:a1b2:c3d4::/96 oifname != \"wg0\" masquerade\n",
+		"\tset inbound_allowed6 {\n\t\ttype ipv6_addr\n\t\tflags interval\n\t}\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the ruleset lacks %q:\n%s", want, text)
 		}
-	}
-	want, err := os.ReadFile(golden)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rs.Text != string(want) {
-		t.Fatalf("ruleset differs from %s (UPDATE_GOLDEN=1 rewrites it):\n%s", golden, rs.Text)
-	}
-	if !strings.Contains(rs.Text, `comment "drawbridge rev `+rs.Revision+`"`) {
-		t.Fatal("the table comment doesn't carry the revision")
 	}
 }
 
@@ -338,9 +391,11 @@ func TestRulesetLoads(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("nft -c needs root (CAP_NET_ADMIN)")
 	}
-	out, err := exec.Command("nft", "-c", "-f", "testdata/ruleset.nft").CombinedOutput()
-	if err != nil {
-		t.Fatalf("nft -c rejects the ruleset: %v\n%s", err, out)
+	for _, golden := range []string{"testdata/ruleset.nft", "testdata/global.nft"} {
+		out, err := exec.Command("nft", "-c", "-f", golden).CombinedOutput() //nolint:gosec // G204: constants.
+		if err != nil {
+			t.Errorf("nft -c rejects %s: %v\n%s", golden, err, out)
+		}
 	}
 }
 

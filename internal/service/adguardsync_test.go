@@ -88,7 +88,7 @@ func (e *syncEnv) names() []string {
 	return out
 }
 
-func idsOf(c model.Client) []string { return wantedIDs(c) }
+func idsOf(c model.Client) []string { return wantedIDs(model.Settings{}, c) }
 
 func TestSyncNamesNewClients(t *testing.T) {
 	e := newSyncEnv(t)
@@ -123,6 +123,91 @@ func TestSyncNamesNewClients(t *testing.T) {
 	added := e.events("integration.adguard_name_added")
 	if len(added) != 2 || added[0].Category != CategorySystem || added[0].ClientName == "" || added[0].Data["ids"] == "" {
 		t.Errorf("events = %+v", added)
+	}
+}
+
+// A client's global addresses, former ones too, are among its ids.
+func TestSyncIncludesGlobalAddresses(t *testing.T) {
+	e := newSyncEnv(t)
+	phone := e.addClient("phone")
+	e.pass()
+
+	uplink(e.s, prefixA)
+	setGlobal(t, e.s, e.ctx, true)
+	e.pass()
+	st := settings(t, e.s)
+	addr, _ := st.GlobalAddr(phone)
+	p, _ := e.fake.Client("phone")
+	want := []string{phone.IPv4.String(), phone.IPv6.String(), addr.String()}
+	if !adguard.SameIDs(p.IDs, want) {
+		t.Fatalf("on: ids %v, want %v", p.IDs, want)
+	}
+
+	uplink(e.s, prefixB)
+	tick(e.s, e.clk, 0)
+	tick(e.s, e.clk, 5*time.Minute)
+	e.pass()
+	st = settings(t, e.s)
+	now, _ := st.GlobalAddr(phone)
+	want = append(want, now.String())
+	if p, _ = e.fake.Client("phone"); now == addr || !adguard.SameIDs(p.IDs, want) {
+		t.Errorf("after the prefix changed: ids %v, want %v", p.IDs, want)
+	}
+	if st := e.status(); st.State != SyncOK || len(st.Conflicts) != 0 || st.Synced != 1 {
+		t.Errorf("status = %+v", st)
+	}
+}
+
+// With no record of them (the integration was removed and connected again, say), the entries
+// Drawbridge made are adopted although they lack global addresses, and then updated. One with
+// anything else, or without a VPN address, is left alone.
+func TestSyncAdoptsEntriesLackingGlobalAddresses(t *testing.T) {
+	e := newSyncEnv(t)
+	phone, laptop, tablet, watch := e.addClient("phone"), e.addClient("laptop"), e.addClient("tablet"), e.addClient("watch")
+	uplink(e.s, prefixA)
+	setGlobal(t, e.s, e.ctx, true)
+	old := settings(t, e.s)
+	oldAddr, _ := old.GlobalAddr(watch)
+	uplink(e.s, prefixB)
+	tick(e.s, e.clk, 0)
+	tick(e.s, e.clk, 5*time.Minute)
+	st := settings(t, e.s)
+
+	before := map[string][]string{
+		"phone": {phone.IPv4.String(), phone.IPv6.String()},
+		// One of its global addresses, the former one.
+		"watch":  {watch.IPv4.String(), watch.IPv6.String(), oldAddr.String()},
+		"laptop": {laptop.IPv4.String(), laptop.IPv6.String(), "192.0.2.9"},
+		"tablet": {tablet.IPv4.String()},
+	}
+	for name, ids := range before {
+		if err := e.admin.AddClient(e.ctx, adguard.NewPersistent(name, ids)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.pass()
+
+	for _, c := range []model.Client{phone, watch} {
+		if p, _ := e.fake.Client(c.Name); !adguard.SameIDs(p.IDs, wantedIDs(st, c)) {
+			t.Errorf("%s: ids %v, want %v", c.Name, p.IDs, wantedIDs(st, c))
+		}
+	}
+	recs, _ := e.s.Store.SyncedClients(e.ctx)
+	for _, c := range []model.Client{laptop, tablet} {
+		if p, _ := e.fake.Client(c.Name); !adguard.SameIDs(p.IDs, before[c.Name]) {
+			t.Errorf("%s was changed: %v", c.Name, p.IDs)
+		}
+		if _, ok := recs[c.ID]; ok {
+			t.Errorf("%s was adopted", c.Name)
+		}
+	}
+	status := e.status()
+	var conflicts []string
+	for _, c := range status.Conflicts {
+		conflicts = append(conflicts, c.Client)
+	}
+	if !slices.Equal(conflicts, []string{"laptop", "tablet"}) || status.Synced != 2 {
+		t.Errorf("status = %+v", status)
 	}
 }
 
@@ -583,11 +668,11 @@ func TestRemovingTheConnectionForgetsTheSync(t *testing.T) {
 
 func TestWantedIDsFollowTheClientsAddresses(t *testing.T) {
 	c := model.Client{IPv4: netip.MustParseAddr("10.8.0.5"), IPv6: netip.MustParseAddr("fd00::5")}
-	if got := wantedIDs(c); !slices.Equal(got, []string{"10.8.0.5", "fd00::5"}) {
+	if got := wantedIDs(model.Settings{}, c); !slices.Equal(got, []string{"10.8.0.5", "fd00::5"}) {
 		t.Errorf("wantedIDs = %v", got)
 	}
 	c.IPv6 = netip.Addr{}
-	if got := wantedIDs(c); !slices.Equal(got, []string{"10.8.0.5"}) {
+	if got := wantedIDs(model.Settings{}, c); !slices.Equal(got, []string{"10.8.0.5"}) {
 		t.Errorf("without IPv6: %v", got)
 	}
 }

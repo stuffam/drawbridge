@@ -3,6 +3,7 @@
 package views
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"net/netip"
@@ -34,6 +35,9 @@ type SettingsView struct {
 	ClientIsolation  bool           `json:"client_isolation"`
 	ClientAllowedIPs []netip.Prefix `json:"client_allowed_ips"`
 	AdminAllowed     []netip.Prefix `json:"admin_allowed"`
+	GlobalIPv6       bool           `json:"global_ipv6"`
+	// GlobalIPv6Pool is the /96 the clients' public addresses are in, or "" when global IPv6 is off.
+	GlobalIPv6Pool netip.Prefix `json:"global_ipv6_pool"`
 }
 
 // Settings converts settings to their view.
@@ -52,7 +56,9 @@ func Settings(s model.Settings) SettingsView {
 		ClientIsolation:  s.ClientIsolation,
 		ClientAllowedIPs: s.ClientAllowedIPs,
 		AdminAllowed:     nonNil(s.AdminAllowed),
+		GlobalIPv6:       s.GlobalIPv6,
 	}
+	v.GlobalIPv6Pool, _ = s.GlobalPool()
 	if ep, err := s.Endpoint(); err == nil {
 		v.Endpoint = ep
 	}
@@ -207,6 +213,7 @@ type SettingsPatch struct {
 	Keepalive       *int            `json:"keepalive,omitempty"`
 	ClientIsolation *bool           `json:"client_isolation,omitempty"`
 	AdminAllowed    *[]netip.Prefix `json:"admin_allowed,omitempty"`
+	GlobalIPv6      *bool           `json:"global_ipv6,omitempty"`
 }
 
 // Service converts the patch for the service layer.
@@ -214,7 +221,7 @@ func (p SettingsPatch) Service() service.SettingsPatch {
 	return service.SettingsPatch{
 		EndpointHost: p.EndpointHost, EndpointPort: p.EndpointPort, ListenPort: p.ListenPort,
 		MTU: p.MTU, DNS: p.DNS, DNSDefault: p.DNSDefault, Keepalive: p.Keepalive,
-		ClientIsolation: p.ClientIsolation, AdminAllowed: p.AdminAllowed,
+		ClientIsolation: p.ClientIsolation, AdminAllowed: p.AdminAllowed, GlobalIPv6: p.GlobalIPv6,
 	}
 }
 
@@ -256,8 +263,13 @@ type ClientView struct {
 	// ConfigOutdated means the server's settings or the client's keys changed since then, so the
 	// config the client holds no longer matches and it needs to import it again. Only the
 	// responses that carry live status set it (Status); a change's own response (ClientResult)
-	// leaves it out.
+	// leaves it out, except PATCH's, which carries live status too.
 	ConfigOutdated bool `json:"config_outdated,omitempty"`
+	// GlobalIPv6 is the client's public IPv6 address, or "" when global IPv6 is off. Like
+	// ConfigOutdated, only the responses that carry live status have it; elsewhere it's nil.
+	GlobalIPv6 *netip.Addr `json:"global_ipv6,omitempty"`
+	// InboundIPv6 lets connections from the internet reach the public address.
+	InboundIPv6 bool `json:"inbound_ipv6"`
 	// Peer is nil when the client isn't in the tunnel (paused, or the tunnel is down).
 	Peer *PeerView `json:"peer,omitempty"`
 }
@@ -273,6 +285,7 @@ func Client(c model.Client) ClientView {
 		PublicKey:         c.PublicKey.String(),
 		CreatedAt:         c.CreatedAt,
 		ConfigDeliveredAt: c.ConfigDeliveredAt,
+		InboundIPv6:       c.InboundIPv6,
 	}
 }
 
@@ -280,6 +293,8 @@ func Client(c model.Client) ClientView {
 func Status(cs service.ClientStatus) ClientView {
 	v := Client(cs.Client)
 	v.ConfigOutdated = cs.ConfigOutdated
+	global := cs.GlobalIPv6
+	v.GlobalIPv6 = &global
 	if p := cs.Peer; p != nil {
 		v.Peer = &PeerView{
 			LastHandshake: p.LastHandshake,
@@ -389,7 +404,35 @@ type NewClientRequest struct {
 
 // ClientPatch changes a client. Omitted fields stay as they are.
 type ClientPatch struct {
-	Name *string `json:"name,omitempty"`
+	Name        *string `json:"name,omitempty"`
+	InboundIPv6 *bool   `json:"inbound_ipv6,omitempty"`
+}
+
+// PatchClient makes a patch's changes to a client, for the web API and the control socket alike:
+// the rename first, then the inbound switch. It answers with the client's live status afterward,
+// and the warning from applying the inbound switch (a rename applies nothing).
+func PatchClient(ctx context.Context, svc *service.Service, ref store.Ref, p ClientPatch) (ClientResult, error) {
+	c, err := svc.Client(ctx, ref)
+	if err != nil {
+		return ClientResult{}, err
+	}
+	// By ID from here on: a rename changes the name the request may have used.
+	ref = store.ByID(c.ID)
+	var applied service.Applied
+	if p.Name != nil {
+		if _, err := svc.RenameClient(ctx, ref, *p.Name); err != nil {
+			return ClientResult{}, err
+		}
+	}
+	if p.InboundIPv6 != nil {
+		if _, applied, err = svc.SetInboundIPv6(ctx, ref, *p.InboundIPv6); err != nil {
+			return ClientResult{}, err
+		}
+	}
+	if c, err = svc.Client(ctx, ref); err != nil {
+		return ClientResult{}, err
+	}
+	return ClientResult{Client: Status(c), Warning: applied.Warning(), ApplyFailed: applied.Err != nil}, nil
 }
 
 // Error is the body of every error response.

@@ -533,6 +533,36 @@ var features = []feature{
 			c.eq("the 2FA secret", secret, totpSecret)
 		},
 	},
+	{
+		name: "global IPv6", since: 12,
+		seed: func(s *seeder) {
+			// Turned on, with the current prefix and a former one: none is the column's default.
+			s.exec(`UPDATE server SET global_ipv6 = 1, global_ipv6_tag = 2712847316,
+				global_ipv6_prefixes = '["2001:db8:1234:5600::/64","2001:db8:ffff:1::/64"]'`)
+		},
+		check: func(c *checker) {
+			st, err := c.s.Settings(c.ctx)
+			c.must(err, "the settings")
+			c.eq("global IPv6", st.GlobalIPv6, true)
+			c.eq("the address tag", st.GlobalTag, uint32(2712847316))
+			c.prefixes("the global prefixes", st.GlobalPrefixes, "2001:db8:1234:5600::/64", "2001:db8:ffff:1::/64")
+		},
+	},
+	{
+		name: "which clients accept inbound IPv6", since: 12, profile: Used,
+		seed: func(s *seeder) {
+			// Only the phone does.
+			s.exec(`UPDATE clients SET inbound_ipv6 = 1 WHERE id = ?`, phoneID)
+		},
+		check: func(c *checker) {
+			phone, err := c.s.Client(c.ctx, store.ByID(phoneID))
+			c.must(err, "the phone")
+			c.eq("inbound to the phone", phone.InboundIPv6, true)
+			laptop, err := c.s.Client(c.ctx, store.ByName("laptop"))
+			c.must(err, "the laptop")
+			c.eq("inbound to the laptop", laptop.InboundIPv6, false)
+		},
+	},
 }
 
 // bytesOf turns traffic buckets into the three values a check compares.
