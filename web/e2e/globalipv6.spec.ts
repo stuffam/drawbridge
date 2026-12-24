@@ -74,7 +74,19 @@ test('global IPv6 gives a client a public address, and inbound connections can b
 	await page.getByRole('button', { name: 'Resume' }).click();
 	await expect(page.getByRole('button', { name: 'Pause' })).toBeVisible();
 
+	// Off, the permission is remembered, so it still shows and can be taken back.
+	await setGlobal(page, false);
+	await openClient(page);
+	await expect(inbound).toBeChecked();
+	await expect(global).toHaveCount(0);
+	await expect(inbound).toHaveAccessibleDescription(
+		'Global IPv6 is off, so this does nothing now. If you turn it on again, devices on the internet and your network can open connections to this client.'
+	);
 	await inbound.click();
+	await expect(page.getByText('Inbound connections are blocked.')).toBeVisible();
+	await expect(inbound).toHaveCount(0);
+	await setGlobal(page, true);
+	await openClient(page);
 	await expect(inbound).not.toBeChecked();
 
 	await navigate(page, 'Logs');

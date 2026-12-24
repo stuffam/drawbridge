@@ -350,7 +350,8 @@
 					<CopyButton text={client.public_key} />
 				</dd>
 			</dl>
-			{#if client.global_ipv6}
+			<!-- The permission is remembered while Global IPv6 is off, and applies again with it. -->
+			{#if client.global_ipv6 || client.inbound_ipv6}
 				<label class="flex items-start gap-2 text-sm">
 					<input
 						type="checkbox"
@@ -364,8 +365,13 @@
 					<span>
 						<span id="inbound-name" class="font-medium">Allow Inbound Connections</span>
 						<span id="inbound-help" class="hint block">
-							Lets devices on the internet and your network open connections to this client's public
-							address. Your router's firewall may still block them.
+							{#if client.global_ipv6}
+								Lets devices on the internet and your network open connections to this client's
+								public address. Your router's firewall may still block them.
+							{:else}
+								Global IPv6 is off, so this does nothing now. If you turn it on again, devices on
+								the internet and your network can open connections to this client.
+							{/if}
 						</span>
 					</span>
 				</label>
