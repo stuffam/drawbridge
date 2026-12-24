@@ -157,15 +157,20 @@ func TestKeepGlobalIdentity(t *testing.T) {
 			current:  Settings{GlobalIPv6: true, GlobalTag: 7, GlobalPrefixes: prefixes(1)},
 			want:     Settings{GlobalTag: 7, GlobalPrefixes: prefixes(1)},
 		},
-		"its own tag and order come first": {
+		"its own tag and current prefix come first": {
 			restored: Settings{GlobalIPv6: true, GlobalTag: 5, GlobalPrefixes: prefixes(1, 2)},
 			current:  Settings{GlobalTag: 7, GlobalPrefixes: prefixes(3, 2, 1, 4)},
-			want:     Settings{GlobalIPv6: true, GlobalTag: 5, GlobalPrefixes: prefixes(1, 2, 3, 4)},
+			want:     Settings{GlobalIPv6: true, GlobalTag: 5, GlobalPrefixes: prefixes(1, 3, 2, 4)},
 		},
-		"capped": {
-			restored: Settings{GlobalTag: 5, GlobalPrefixes: prefixes(1, 2, 3, 4, 5, 6, 7, 8)},
-			current:  Settings{GlobalTag: 5, GlobalPrefixes: prefixes(9, 10)},
-			want:     Settings{GlobalTag: 5, GlobalPrefixes: prefixes(1, 2, 3, 4, 5, 6, 7, 8, 9)},
+		"turned on with a new prefix since, and no room: the oldest goes": {
+			restored: Settings{GlobalTag: 5, GlobalPrefixes: prefixes(1, 2, 3, 4, 5, 6, 7, 8, 9)},
+			current:  Settings{GlobalIPv6: true, GlobalTag: 5, GlobalPrefixes: prefixes(10, 1, 2, 3, 4, 5, 6, 7, 8)},
+			want:     Settings{GlobalTag: 5, GlobalPrefixes: prefixes(10, 1, 2, 3, 4, 5, 6, 7, 8)},
+		},
+		"on, and no room: its current prefix stays, and the oldest goes": {
+			restored: Settings{GlobalIPv6: true, GlobalTag: 5, GlobalPrefixes: prefixes(1, 2, 3, 4, 5, 6, 7, 8, 9)},
+			current:  Settings{GlobalIPv6: true, GlobalTag: 5, GlobalPrefixes: prefixes(10, 1, 2, 3, 4, 5, 6, 7, 8)},
+			want:     Settings{GlobalIPv6: true, GlobalTag: 5, GlobalPrefixes: prefixes(1, 10, 2, 3, 4, 5, 6, 7, 8)},
 		},
 		"never turned on": {},
 	} {

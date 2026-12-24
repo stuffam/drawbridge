@@ -29,15 +29,21 @@ func (s *Settings) UseGlobalPrefix(p netip.Prefix) {
 }
 
 // KeepGlobalIdentity carries over from current what undoing a change mustn't lose, into the
-// settings to restore: the tag, if these have none, and the prefixes they don't know, after
-// their own and up to MaxGlobalPrefixes. A client may have been handed a config with an
-// address made from them. Whether global IPv6 is on stays as restored.
+// settings to restore: the tag, if these have none, and the prefixes they don't know. A client
+// may have been handed a config with an address made from them. When global IPv6 is on in the
+// restored settings, their current prefix stays the current one. The rest are ordered with
+// current's first, so the oldest are what's dropped beyond MaxGlobalPrefixes, never the newest.
+// Whether global IPv6 is on stays as restored.
 func (s *Settings) KeepGlobalIdentity(current Settings) {
 	if s.GlobalTag == 0 {
 		s.GlobalTag = current.GlobalTag
 	}
-	prefixes := slices.Clone(s.GlobalPrefixes)
-	for _, p := range current.GlobalPrefixes {
+	all := slices.Concat(current.GlobalPrefixes, s.GlobalPrefixes)
+	if s.GlobalIPv6 && len(s.GlobalPrefixes) > 0 {
+		all = slices.Insert(all, 0, s.GlobalPrefixes[0])
+	}
+	var prefixes []netip.Prefix
+	for _, p := range all {
 		if len(prefixes) < MaxGlobalPrefixes && !slices.Contains(prefixes, p) {
 			prefixes = append(prefixes, p)
 		}
