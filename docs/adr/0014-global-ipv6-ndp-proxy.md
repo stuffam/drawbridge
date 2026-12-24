@@ -29,7 +29,8 @@ Build proxy NDP, as one setting that is off by default (`global_ipv6`, `drawbrid
 - **A usable prefix** is an on-link /64 inside `2000::/3` on an interface with the IPv6 default
   route, holding an address of the host's that is neither temporary nor deprecated. Turning the
   setting on is refused without one. With several, one that was used before is preferred, so
-  clients keep their addresses.
+  clients keep their addresses, and then the one on the interface whose IPv6 default route has the
+  lowest metric.
 - **A new prefix is adopted by the daemon only**, once the current one has been unusable and the new
   one usable for 5 minutes (`serve --global-prefix-settle`). `tunnel up` only reads. Former pools
   keep their peers' `AllowedIPs` and are masqueraded, so a client on an old config stays online.

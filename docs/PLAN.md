@@ -284,7 +284,8 @@ automatically.
   whatever the database says at boot, is corrected by the daemon right after. Undoing writes the old
   settings back and reconciles. Two things survive an undo: the global IPv6 tag and the prefixes
   learned meanwhile (`model.Settings.KeepGlobalIdentity`), because a client may already hold a
-  config made from them. Whether global IPv6 is on goes back with the rest.
+  config made from them. When they're too many to keep, the oldest are dropped. Whether global IPv6
+  is on goes back with the rest.
 - **Keeping and undoing.** `POST /api/server/apply/confirm` keeps it, and `.../revert` undoes it
   at once; `drawbridge server confirm|revert` do the same. A keep that arrives at or after the
   deadline doesn't count: the change is undone and the answer is 409, so there's no race with the
@@ -369,8 +370,10 @@ safe apply, and every client config is then flagged as outdated (§6.1).
   its current global address after its IPv4 address and ULA. DNS stays at the VPN addresses.
 - **Usable prefixes** (`lan.DetectGlobal`): an on-link /64 inside `2000::/3` on an interface with
   the IPv6 default route, holding an address of the host's that is neither temporary nor deprecated.
-  With several, one that is stored is preferred, the most recent first. If the host's network can't
-  be read, the daemon keeps its last answer.
+  With several, one that is stored is preferred, the most recent first, and then the one on the
+  interface whose IPv6 default route has the lowest metric, which is where clients' traffic leaves.
+  The same rule picks the interface when a prefix is on two. If the host's network can't be read,
+  the daemon keeps its last answer.
 - **Following the prefix** (`Service.FollowGlobalPrefix`, on each 30-second tick). A new prefix is
   adopted once the current one has been unusable, and the new one usable, for 5 minutes
   (`serve --global-prefix-settle`). The wait is in memory, so a restart starts it over, and adoption

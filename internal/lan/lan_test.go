@@ -321,6 +321,30 @@ func TestSelectGlobal(t *testing.T) {
 				{Interface: "eth0", Prefix: netip.MustParsePrefix("2001:db8:1234:5602::/64")},
 				{Interface: "wlan0", Prefix: netip.MustParsePrefix("2001:db8:1234:5601::/64")},
 			}},
+		{"the uplink with the lower metric first, whatever its name",
+			[]route{
+				{Dst: v6def, Links: []int{wlan0}, Gateway: true, Metric: 1024},
+				{Dst: v6def, Links: []int{eth0}, Gateway: true, Metric: 200},
+				{Dst: v6def, Links: []int{wlan0}, Gateway: true, Metric: 100},
+				// An IPv4 default route's metric says nothing about IPv6.
+				{Dst: v4def, Links: []int{eth0}, Gateway: true, Metric: 50},
+				onLink(lan64, eth0),
+				onLink(netip.MustParsePrefix("2001:db8:1234:5601::/64"), wlan0),
+			},
+			map[int][]addrInfo{eth0: {slaac}, wlan0: {host("2001:db8:1234:5601::10")}}, names,
+			[]GlobalPrefix{
+				{Interface: "wlan0", Prefix: netip.MustParsePrefix("2001:db8:1234:5601::/64")},
+				{Interface: "eth0", Prefix: lan64},
+			}},
+		{"one /64 on two uplinks, the preferred one first",
+			[]route{
+				{Dst: v6def, Links: []int{eth0}, Gateway: true, Metric: 200},
+				{Dst: v6def, Links: []int{wlan0}, Gateway: true, Metric: 100},
+				onLink(lan64, eth0),
+				onLink(lan64, wlan0),
+			},
+			map[int][]addrInfo{eth0: {slaac}, wlan0: {host("2001:db8:1234:5600::11")}}, names,
+			[]GlobalPrefix{{Interface: "wlan0", Prefix: lan64}, {Interface: "eth0", Prefix: lan64}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := selectGlobal(tc.routes, tc.addrs, tc.names); !slices.Equal(got, tc.want) {
